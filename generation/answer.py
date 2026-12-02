@@ -46,6 +46,7 @@ class SourceReference:
     chunk_id: Optional[int | str] = None
     score: Optional[float] = None
     excerpt: Optional[str] = None
+    citation: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize source reference to a JSON-compatible dictionary."""
@@ -90,9 +91,12 @@ def _unwrap_context_payload(
             retrieved_context, ("context", "context_text", "text", "formatted_context")
         )
         if chunks is not None and isinstance(chunks, Sequence) and not isinstance(chunks, str):
-            sources = extract_source_references(chunks)
+            valid_chunks = [item for item in chunks if _item_has_content(item)]
+            if not valid_chunks:
+                return None, []
+            sources = extract_source_references(valid_chunks)
             prompt_context: str | Sequence[Any] = (
-                str(context_text) if isinstance(context_text, str) and context_text.strip() else chunks
+                str(context_text) if isinstance(context_text, str) and context_text.strip() else valid_chunks
             )
             return prompt_context, sources
         if isinstance(context_text, str):
@@ -157,6 +161,7 @@ def extract_source_references(
         score = _extract_field(item, ("score", "similarity", "relevance_score")) or _extract_field(
             metadata, ("score", "similarity", "relevance_score")
         )
+        citation = _extract_field(item, ("citation",)) or _extract_field(metadata, ("citation",))
 
         # Do not invent a source reference if no document name or ID exists.
         if document_name is None and doc_id is None:
@@ -187,6 +192,7 @@ def extract_source_references(
                 chunk_id=chunk_id,
                 score=parsed_score,
                 excerpt=excerpt,
+                citation=str(citation) if citation is not None else None,
             )
         )
 

@@ -258,6 +258,24 @@ def test_answer_generation_empty_context_does_not_call_llm(
     mock_sdk.models.generate_content.assert_not_called()
 
 
+def test_answer_generation_empty_context_mapping_does_not_call_llm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    mock_sdk = _make_mock_sdk_client()
+    llm = GeminiLLMClient(client=mock_sdk)
+
+    result = generate_answer(
+        query="What is the budget?",
+        retrieved_context={"context": "", "chunks": []},
+        llm_client=llm,
+    )
+
+    assert result.has_context is False
+    assert result.answer == EMPTY_CONTEXT_RESPONSE
+    mock_sdk.models.generate_content.assert_not_called()
+
+
 def test_answer_generation_api_failure_raises_structured_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

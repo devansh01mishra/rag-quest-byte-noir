@@ -2,6 +2,11 @@
 
 Hyper-RAG is a Retrieval-Augmented Generation (RAG) web application for document-based research, grounded question answering, and source-cited knowledge exploration.
 
+## Project Documentation
+
+- [`docs/RAG_ARCHITECTURE.md`](docs/RAG_ARCHITECTURE.md): system design, data flow, algorithms, interfaces, and deployment plan.
+- [`docs/PROJECT_TRACE.md`](docs/PROJECT_TRACE.md): implementation status, decisions, validation record, and rules for tracking future changes.
+
 ## Architecture
 
 Hyper-RAG is organized into three team-owned layers connected through FastAPI:

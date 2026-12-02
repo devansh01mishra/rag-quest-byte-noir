@@ -27,6 +27,7 @@ from pymongo.errors import PyMongoError
 
 from generation.answer import AnswerGenerationError, AnswerGenerator, AnswerResult
 from generation.llm import GeminiLLMClient, LLMConfigurationError, LLMError
+from retrieval_engine.embeddings import EmbeddingError
 
 load_dotenv()
 
@@ -92,6 +93,7 @@ class SourceItem(BaseModel):
     chunk_id: Optional[int | str] = None
     score: Optional[float] = None
     excerpt: Optional[str] = None
+    citation: Optional[str] = None
 
 
 class ChatResponse(BaseModel):
@@ -837,6 +839,13 @@ def create_app(
         status_code = 503 if isinstance(exc, LLMConfigurationError) else 502
         return JSONResponse(
             status_code=status_code,
+            content={"detail": str(exc)},
+        )
+
+    @application.exception_handler(EmbeddingError)
+    async def embedding_error_handler(_request: Request, exc: EmbeddingError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={"detail": str(exc)},
         )
 

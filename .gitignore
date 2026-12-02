@@ -17,3 +17,9 @@ env/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local copy of the externally maintained MWI dataset
+data/mwi_dataset/
+
+# Local retrieval index
+.rag/
