@@ -110,7 +110,7 @@ def _install_fake_member_modules(
 
 
 # ---------------------------------------------------------------------------
-# Health & Missing-Module Integration Tests
+# Health & Local-Module Integration Tests
 # ---------------------------------------------------------------------------
 
 
@@ -125,12 +125,12 @@ def test_health_endpoint_reports_module_status(monkeypatch: pytest.MonkeyPatch) 
     assert body["status"] == "ok"
     assert body["application"] == "Hyper-RAG"
     assert body["modules"]["generation"] == "ready"
-    assert body["modules"]["document_processing"] == "not_implemented"
-    assert body["modules"]["retrieval_engine"] == "not_implemented"
-    assert "retrieval_engine.retriever" in body["missing_interfaces"]
+    assert body["modules"]["document_processing"] == "ready"
+    assert body["modules"]["retrieval_engine"] == "ready"
+    assert body["missing_interfaces"] == []
 
 
-def test_chat_returns_503_when_retrieval_engine_missing(
+def test_chat_returns_insufficient_evidence_when_local_index_is_empty(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     llm, _ = _make_mock_llm_client(monkeypatch)
@@ -138,16 +138,17 @@ def test_chat_returns_503_when_retrieval_engine_missing(
     client = TestClient(app)
 
     res = client.post("/api/chat", json={"message": "What is inside the document?"})
-    assert res.status_code == 503
+    assert res.status_code == 200
     body = res.json()
-    assert body["missing_module"] == "retrieval_engine"
-    assert "not yet implemented" in body["detail"].lower()
+    assert body["has_context"] is False
+    assert "could not find" in body["answer"].lower()
 
 
-def test_upload_returns_503_when_document_processing_missing(
+def test_upload_processes_a_supported_local_document(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     llm, _ = _make_mock_llm_client(monkeypatch)
+    monkeypatch.setattr("document_processing.upload.index_chunks", lambda chunks: len(chunks))
     app = create_app(llm_client=llm)
     client = TestClient(app)
 
@@ -155,9 +156,10 @@ def test_upload_returns_503_when_document_processing_missing(
         "/api/upload",
         files=[("files", ("notes.txt", io.BytesIO(b"hello world"), "text/plain"))],
     )
-    assert res.status_code == 503
+    assert res.status_code == 200
     body = res.json()
-    assert body["missing_module"] == "document_processing.upload"
+    assert body["total_uploaded"] == 1
+    assert body["documents"][0]["name"] == "notes.txt"
 
 
 # ---------------------------------------------------------------------------

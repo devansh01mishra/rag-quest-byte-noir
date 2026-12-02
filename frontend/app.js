@@ -516,11 +516,11 @@
           msg.sources.forEach((src, index) => {
             const chip = document.createElement("div");
             chip.className = "source-chip";
-            const parts = [src.document_name || src.source || "Document"];
-            if (src.page !== undefined && src.page !== null) {
+            const parts = [src.citation || src.document_name || src.source || "Document"];
+            if (!src.citation && src.page !== undefined && src.page !== null) {
               parts.push(`p. ${src.page}`);
             }
-            if (src.chunk_id !== undefined && src.chunk_id !== null) {
+            if (!src.citation && src.chunk_id !== undefined && src.chunk_id !== null) {
               parts.push(`chunk ${src.chunk_id}`);
             }
             chip.title = src.excerpt || parts.join(" • ");
