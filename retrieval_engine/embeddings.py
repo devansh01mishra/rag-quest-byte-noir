@@ -64,7 +64,15 @@ class GeminiEmbeddingClient:
                 config={"task_type": task_type},
             )
         except Exception as exc:
-            raise EmbeddingError(f"Gemini embedding request failed: {type(exc).__name__}") from exc
+            code = getattr(exc, "code", None)
+            detail = getattr(exc, "message", None)
+            if code == 429:
+                raise EmbeddingError(
+                    "Gemini embedding rate limit exceeded (429). Wait a moment and retry, "
+                    "or switch EMBEDDING_PROVIDER=local."
+                ) from exc
+            suffix = f" ({code}: {detail})" if code and detail else f": {type(exc).__name__}"
+            raise EmbeddingError(f"Gemini embedding request failed{suffix}") from exc
         vectors = self._values(response)
         if len(vectors) != len(texts):
             raise EmbeddingError("Gemini returned a different number of embeddings than requested.")
@@ -144,6 +152,7 @@ class LocalEmbeddingClient:
 def create_embedding_client() -> GeminiEmbeddingClient | LocalEmbeddingClient:
     """Create the configured embedding provider, defaulting to local inference."""
 
+    load_dotenv()
     provider = os.getenv("EMBEDDING_PROVIDER", "local").strip().lower()
     if provider == "local":
         return LocalEmbeddingClient()

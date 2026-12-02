@@ -306,3 +306,46 @@ def test_extract_source_references_never_invents_missing_metadata() -> None:
     assert len(refs) == 1
     assert refs[0].document_name == "notes.txt"
     assert refs[0].index == 3
+
+
+def test_answer_generation_prunes_unrelated_uncited_chunks_and_keeps_sql_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    mock_sdk = _make_mock_sdk_client(
+        _make_sdk_response("Creator CR-101 is VERIFIED [SQL: creators:CR-101].")
+    )
+    llm = GeminiLLMClient(client=mock_sdk)
+
+    retrieved = [
+        {
+            "text": "Table: creators. creator_id: CR-101; handle: OrionBlade; kyc_status: VERIFIED",
+            "source": "mwi.db",
+            "document_id": "sql:mwi.db",
+            "citation": "[SQL: creators:CR-101]",
+            "table_name": "creators",
+            "record_id": "CR-101",
+            "fields": {"creator_id": "CR-101", "handle": "OrionBlade", "kyc_status": "VERIFIED"},
+            "score": 1.0,
+        },
+        {
+            "text": "Unrelated office parking rules.",
+            "source": "parking.txt",
+            "document_id": "doc-parking",
+            "citation": "[DOC: parking.txt#section:root]",
+            "score": 0.4,
+        },
+    ]
+
+    result = generate_answer(
+        query="What is the KYC status of CR-101?",
+        retrieved_context=retrieved,
+        llm_client=llm,
+    )
+
+    assert len(result.sources) == 1
+    src = result.sources[0]
+    assert src.citation == "[SQL: creators:CR-101]"
+    assert src.table_name == "creators"
+    assert src.record_id == "CR-101"
+    assert src.fields == {"creator_id": "CR-101", "handle": "OrionBlade", "kyc_status": "VERIFIED"}

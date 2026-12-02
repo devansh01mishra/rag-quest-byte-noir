@@ -15,10 +15,13 @@ from generation.llm import GeminiLLMClient
 
 
 @pytest.fixture(autouse=True)
-def _isolate_mongo_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Prevent unit tests from connecting to a live MongoDB Atlas cluster in .env."""
+def _isolate_backend_env(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """Isolate unit tests from live MongoDB Atlas (.env) and local .rag/index.json."""
     for var in ("MONGODB_URI", "MONGO_DB_URL", "MONGO_URI", "MONGODB_URL"):
-        monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv(var, "")
+    monkeypatch.setenv("RAG_INDEX_PATH", str(tmp_path / "test_index.json"))
+    monkeypatch.setenv("RAG_SQLITE_DIR", str(tmp_path / "test_databases"))
+    monkeypatch.setenv("RAG_SQLITE_PATH", "")
 
 
 def _make_mock_llm_client(

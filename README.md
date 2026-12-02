@@ -1,45 +1,53 @@
-# Hyper-RAG
+# Hyper-RAG 2.0
 
-Hyper-RAG is a Retrieval-Augmented Generation (RAG) web application for document-based research, grounded question answering, and source-cited knowledge exploration.
+Hyper-RAG 2.0 is a **Universal Data Intelligence & Investigation Platform** built on MongoDB, FastAPI, Google Gemini, and vanilla HTML/CSS/JavaScript. It automatically detects, inspects, indexes, retrieves, and cross-correlates evidence across databases, spreadsheets, emails, documents, structured exports, and ZIP archives with auditable citations.
 
 ## Project Documentation
 
-- [`docs/RAG_ARCHITECTURE.md`](docs/RAG_ARCHITECTURE.md): system design, data flow, algorithms, interfaces, and deployment plan.
-- [`docs/PROJECT_TRACE.md`](docs/PROJECT_TRACE.md): implementation status, decisions, validation record, and rules for tracking future changes.
+- [`docs/RAG_ARCHITECTURE.md`](docs/RAG_ARCHITECTURE.md): system design, Universal Ingestion Engine, Database Connectivity Engine, MongoDB 7-collection architecture, Hybrid Retrieval Engine, and security controls.
+- [`docs/PROJECT_TRACE.md`](docs/PROJECT_TRACE.md): implementation timeline, Architecture Decision Records (ADRs), and validation log.
 
 ## Architecture
 
-Hyper-RAG is organized into three team-owned layers connected through FastAPI:
-
 ```text
 Hyper-RAG/
-├── document_processing/       # Member 1: upload, extraction, preprocessing, chunking
-├── retrieval_engine/          # Member 2: embeddings, vector_store, retriever, context_builder
-├── generation/                # Member 3: Gemini LLM client, prompts, answer pipeline
-│   ├── llm.py
-│   ├── prompts.py
-│   └── answer.py
-├── frontend/                  # Member 3: Classic minimalist HTML/CSS/JS interface
-│   ├── index.html
-│   ├── styles.css
-│   └── app.js
+├── data_ingestion/            # Universal ingestion: file_detector, pdf/document/spreadsheet/email/json/archive loaders, ingestion_manager
+├── database_engine/           # Read-only DB engine: sqlite/mysql/postgres adapters, static sql_dump_parser, schema_inspector, relationship_mapper, query_executor
+├── retrieval_engine/          # Hybrid engine: 10-route query_router, vector/structured/hybrid retrievers, context_builder, evidence_validator, citation_manager
+├── document_processing/       # Chunking, preprocessing, models, upload compatibility helpers
+├── generation/                # Google Gemini client, mode-aware grounded prompts, citation filtering
 ├── backend/
-│   └── main.py                # Member 3: FastAPI server & module integration
+│   ├── main.py                # FastAPI server, tenant isolation, auth/rate-limiting, REST APIs
+│   └── mongo_store.py         # 7-collection MongoDB PlatformStore + Atlas Vector Search / in-memory fallback
+├── frontend/                  # 4-theme minimalist UI with upload stages/retry, schema inspector modal, retrieval badges, structured evidence cards
 ├── tests/
 │   ├── test_generation.py
 │   ├── test_backend.py
-│   └── test_frontend.py
+│   ├── test_document_processing.py
+│   ├── test_sql_retrieval.py
+│   ├── test_frontend.py
+│   └── test_hyper_rag_v2.py
 ├── requirements.txt
 └── README.md
 ```
 
-### Module Responsibilities (Member 3)
+### Key Platform Capabilities
 
-- `generation/llm.py`: Reusable Google Gemini client built on the official `google-genai` SDK with environment-based configuration, temperature/token limits, timeout handling, and structured error mapping.
-- `generation/prompts.py`: Context-grounded prompt builder that separates system instructions, retrieved context (`<retrieved_context>`), conversation history (`<conversation_history>`), and the user question (`<user_question>`).
-- `generation/answer.py`: End-to-end answer-generation pipeline that handles empty retrieval results, constructs grounded prompts, invokes Gemini, and preserves verified source metadata.
-- `backend/main.py`: FastAPI integration layer connecting the frontend, `document_processing`, `retrieval_engine`, and `generation` modules. When Member 1 or Member 2 modules are not yet present, clear HTTP `503` / `501` integration messages identify the missing interfaces without fabricating data.
-- `frontend/`: Minimalist three-part UI (sidebar, chat area, composer) built with pure HTML, CSS, and Vanilla JavaScript.
+- **Universal Data Ingestion (`data_ingestion/`)**: Magic-byte + content detection supporting PDF (with optional OCR hook), DOCX, TXT, MD, CSV, XLSX/XLS (preserving workbook/sheet/headers/row numbers/types), JSON/NDJSON, XML (blocking DOCTYPE/ENTITY), HTML, EML/MBOX/(optional MSG) with recursive attachment extraction, SQLite `.db`/`.sqlite`, static `.sql` dumps, and safe ZIP archives (traversal & bomb guards), tracked through an 8-stage job lifecycle with retry support.
+- **Database Connectivity Engine (`database_engine/`)**: Read-only SQLite (`?mode=ro` + `set_authorizer`), safe static `.sql` dump parsing, optional MySQL/PostgreSQL read-only inspection, automatic table/column/PK/FK/relationship mapping, and `SELECT`-only validated query execution with audit logging.
+- **MongoDB 7-Collection Store (`backend/mongo_store.py`)**: Workspace-isolated persistence across `sources`, `documents`, `chunks`, `database_schemas`, `structured_records`, `ingestion_jobs`, and `conversations`, supporting MongoDB Atlas `$vectorSearch` when `MONGODB_VECTOR_INDEX` is configured.
+- **Intelligent Hybrid Retrieval (`retrieval_engine/`)**: 10-route query classification (`DATABASE_SCHEMA`, `DATABASE_ANALYTICS`, `ENTITY_LOOKUP`, `RELATIONAL_INVESTIGATION`, `DOCUMENT_SEARCH`, `DOCUMENT_SUMMARY`, `EMAIL_SEARCH`, `SPREADSHEET_ANALYSIS`, `HYBRID_SEARCH`, `MULTI_SOURCE_INVESTIGATION`) combining deterministic SQL queries with vector/semantic retrieval.
+
+### API Endpoints
+
+- `GET /`: Health check and supported extensions.
+- `POST /api/upload`: Universal multi-format upload with 8-stage ingestion job tracking.
+- `POST /api/chat`: Routed hybrid/structured/vector retrieval + grounded Gemini generation (`retrieval_mode`, `route`, verified citations).
+- `GET /api/sources`: List tenant-isolated ingested sources and ingestion statistics.
+- `GET /api/schemas`, `GET /api/schemas/{source_id}`: Inspect discovered database schemas, columns, keys, relationships, and row counts.
+- `POST /api/databases/connect`: Connect and inspect read-only external SQLite/MySQL/PostgreSQL URIs (redacting credentials).
+- `GET /api/jobs`, `GET /api/jobs/{job_id}`, `POST /api/jobs/{job_id}/retry`: Track and retry ingestion jobs.
+- `GET /api/history`, `DELETE /api/history/{id}`, `GET /api/documents`, `DELETE /api/documents/{id}`: Conversation and document management.
 
 ## Installation
 
@@ -72,6 +80,11 @@ MONGODB_DB_NAME=hyper_rag
 | `GEMINI_TIMEOUT_SECONDS` | No | `60.0` | Request timeout in seconds |
 | `MONGODB_URI` | No | — | MongoDB Atlas connection string (`conversations` & `documents` persistence; uses in-memory fallback when unset) |
 | `MONGODB_DB_NAME` | No | `hyper_rag` | Target MongoDB database name |
+| `RAG_SQLITE_PATH` | No | — | Optional path(s) or directory of SQLite `.db` files for read-only SQL retrieval |
+| `RAG_SQLITE_DIR` | No | `.rag/databases` | Directory where uploaded `.db` files are stored for SQL retrieval |
+| `MONGODB_VECTOR_INDEX` | No | — | Optional MongoDB Atlas Vector Search index name for `$vectorSearch` |
+| `API_AUTH_TOKEN` | No | — | Optional Bearer token required for `/api/*` requests when set |
+| `API_RATE_LIMIT_PER_MINUTE` | No | `120` | Sliding-window per-client/tenant request limit (`0` disables) |
 | `CORS_ORIGINS` | No | `*` | Comma-separated allowed CORS origins |
 
 ## Running the FastAPI Server

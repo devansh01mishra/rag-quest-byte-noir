@@ -188,6 +188,13 @@
     return htmlParts.join("\n");
   }
 
+  const VALID_THEMES = ["default", "github-black", "neural-noir", "classic-paper"];
+  const THEME_STORAGE_KEY = "hyper-rag-theme";
+
+  function normalizeTheme(theme) {
+    return VALID_THEMES.includes(theme) ? theme : "default";
+  }
+
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
       escapeHtml,
@@ -196,6 +203,8 @@
       deriveConversationTitle,
       filterConversations,
       renderMarkdown,
+      normalizeTheme,
+      VALID_THEMES,
     };
   }
 
@@ -212,6 +221,7 @@
     activeConversationId: null,
     draftMessages: [],
     documents: [],
+    schemas: [],
     attachments: [],
     supportedFormats: null,
     searchQuery: "",
@@ -231,10 +241,20 @@
     documentList: document.getElementById("document-list"),
     documentsEmpty: document.getElementById("documents-empty"),
     documentsCount: document.getElementById("documents-count"),
+    schemaList: document.getElementById("schema-list"),
+    schemasEmpty: document.getElementById("schemas-empty"),
+    schemasCount: document.getElementById("schemas-count"),
+    schemaModal: document.getElementById("schema-modal"),
+    schemaModalBackdrop: document.getElementById("schema-modal-backdrop"),
+    schemaModalClose: document.getElementById("schema-modal-close"),
+    schemaModalTitle: document.getElementById("schema-modal-title"),
+    schemaModalSubtitle: document.getElementById("schema-modal-subtitle"),
+    schemaModalBody: document.getElementById("schema-modal-body"),
     mainArea: document.getElementById("main-area"),
     activeChatTitle: document.getElementById("active-chat-title"),
     statusIndicator: document.getElementById("status-indicator"),
     statusText: document.getElementById("status-text"),
+    themeSelect: document.getElementById("theme-select"),
     dropOverlay: document.getElementById("drop-overlay"),
     dropOverlayFormats: document.getElementById("drop-overlay-formats"),
     chatViewport: document.getElementById("chat-viewport"),
@@ -419,6 +439,103 @@
     }
   }
 
+  function renderSchemas() {
+    if (!els.schemaList || !els.schemasEmpty || !els.schemasCount) return;
+    els.schemaList.innerHTML = "";
+    els.schemasCount.textContent = String(state.schemas.length);
+    els.schemasEmpty.hidden = state.schemas.length > 0;
+
+    for (const db of state.schemas) {
+      const li = document.createElement("li");
+      li.className = "sidebar-item";
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "sidebar-item-btn";
+      btn.title = `Inspect schema for ${db.database_name}`;
+
+      const badge = document.createElement("span");
+      badge.className = "doc-ext-badge";
+      badge.textContent = (db.dialect || "DB").slice(0, 4).toUpperCase();
+
+      const textWrap = document.createElement("div");
+      textWrap.style.minWidth = "0";
+      textWrap.style.flex = "1";
+
+      const title = document.createElement("div");
+      title.className = "sidebar-item-title";
+      title.textContent = db.database_name || "Database";
+
+      const sub = document.createElement("div");
+      sub.className = "schema-item-sub";
+      const tableCount = Array.isArray(db.tables) ? db.tables.length : 0;
+      const totalRows = Number(db.total_records || 0).toLocaleString();
+      sub.textContent = `${tableCount} tables · ${totalRows} rows`;
+
+      textWrap.appendChild(title);
+      textWrap.appendChild(sub);
+      btn.appendChild(badge);
+      btn.appendChild(textWrap);
+      btn.addEventListener("click", () => openSchemaModal(db));
+
+      li.appendChild(btn);
+      els.schemaList.appendChild(li);
+    }
+  }
+
+  function openSchemaModal(db) {
+    if (!els.schemaModal || !els.schemaModalBody) return;
+    const tableCount = Array.isArray(db.tables) ? db.tables.length : 0;
+    const totalRows = Number(db.total_records || 0).toLocaleString();
+    els.schemaModalTitle.textContent = db.database_name || "Database Schema";
+    els.schemaModalSubtitle.textContent = `${(db.dialect || "database").toUpperCase()} · ${tableCount} tables · ${totalRows} total rows`;
+
+    els.schemaModalBody.innerHTML = "";
+    for (const table of db.tables || []) {
+      const card = document.createElement("div");
+      card.className = "schema-table-card";
+
+      const head = document.createElement("div");
+      head.className = "schema-table-head";
+      head.innerHTML =
+        `<span>${escapeHtml(table.table_name)}</span>` +
+        `<span class="count-badge">${Number(table.record_count || 0).toLocaleString()} rows</span>`;
+      card.appendChild(head);
+
+      const colsWrap = document.createElement("div");
+      colsWrap.className = "schema-col-list";
+      const pkSet = new Set(table.primary_keys || []);
+      for (const col of table.columns || []) {
+        const pill = document.createElement("span");
+        pill.className = "schema-col-pill";
+        const keyMark = pkSet.has(col.name) ? '<span class="schema-key-badge">PK </span>' : "";
+        pill.innerHTML = `${keyMark}${escapeHtml(col.name)} <span style="opacity:0.7">(${escapeHtml(col.type || "TEXT")})</span>`;
+        colsWrap.appendChild(pill);
+      }
+      card.appendChild(colsWrap);
+
+      if (Array.isArray(table.foreign_keys) && table.foreign_keys.length > 0) {
+        const relList = document.createElement("ul");
+        relList.className = "schema-rel-list";
+        for (const fk of table.foreign_keys) {
+          const li = document.createElement("li");
+          li.textContent = `${fk.from_column} → ${fk.to_table}.${fk.to_column}`;
+          relList.appendChild(li);
+        }
+        card.appendChild(relList);
+      }
+      els.schemaModalBody.appendChild(card);
+    }
+
+    els.schemaModal.hidden = false;
+  }
+
+  function closeSchemaModal() {
+    if (els.schemaModal) {
+      els.schemaModal.hidden = true;
+    }
+  }
+
   function createCopyButton(textToCopy, label = "Copy") {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -469,11 +586,20 @@
         roleLabel.className = "message-role";
         roleLabel.textContent = "Hyper-RAG";
 
+        header.appendChild(roleLabel);
+        if (msg.retrieval_mode || msg.route) {
+          const modePill = document.createElement("span");
+          modePill.className = "retrieval-mode-badge";
+          modePill.textContent = msg.route
+            ? `${msg.retrieval_mode || "hybrid"} · ${msg.route}`
+            : msg.retrieval_mode;
+          header.appendChild(modePill);
+        }
+
         const actions = document.createElement("div");
         actions.className = "message-actions";
         actions.appendChild(createCopyButton(msg.content || "", "Copy answer"));
 
-        header.appendChild(roleLabel);
         header.appendChild(actions);
 
         const body = document.createElement("div");
@@ -514,20 +640,68 @@
           list.className = "sources-list";
 
           msg.sources.forEach((src, index) => {
-            const chip = document.createElement("div");
-            chip.className = "source-chip";
-            const parts = [src.citation || src.document_name || src.source || "Document"];
-            if (!src.citation && src.page !== undefined && src.page !== null) {
-              parts.push(`p. ${src.page}`);
+            const hasSqlDetails =
+              Boolean(src.table_name || src.record_id) ||
+              (src.fields && typeof src.fields === "object" && Object.keys(src.fields).length > 0);
+
+            if (hasSqlDetails) {
+              const card = document.createElement("div");
+              card.className = "source-evidence-card";
+
+              const cardHeader = document.createElement("div");
+              cardHeader.className = "source-evidence-header";
+
+              const headerBadges = [
+                `<span class="source-index">[${src.index || index + 1}]</span>`,
+                `<span class="source-meta">${escapeHtml(src.document_name || src.source || "SQLite")}</span>`,
+              ];
+              if (src.table_name) {
+                headerBadges.push(
+                  `<span class="evidence-badge">Table: ${escapeHtml(src.table_name)}</span>`
+                );
+              }
+              if (src.record_id) {
+                headerBadges.push(
+                  `<span class="evidence-badge">ID: ${escapeHtml(src.record_id)}</span>`
+                );
+              }
+              cardHeader.innerHTML = headerBadges.join("");
+              card.appendChild(cardHeader);
+
+              if (src.fields && typeof src.fields === "object") {
+                const entries = Object.entries(src.fields);
+                if (entries.length > 0) {
+                  const grid = document.createElement("div");
+                  grid.className = "evidence-fields";
+                  for (const [key, val] of entries) {
+                    const fieldEl = document.createElement("span");
+                    fieldEl.className = "evidence-field";
+                    fieldEl.innerHTML =
+                      `<span class="evidence-key">${escapeHtml(key)}:</span> ` +
+                      `<span class="evidence-val">${escapeHtml(String(val))}</span>`;
+                    grid.appendChild(fieldEl);
+                  }
+                  card.appendChild(grid);
+                }
+              }
+
+              list.appendChild(card);
+            } else {
+              const chip = document.createElement("div");
+              chip.className = "source-chip";
+              const parts = [src.citation || src.document_name || src.source || "Document"];
+              if (!src.citation && src.page !== undefined && src.page !== null) {
+                parts.push(`p. ${src.page}`);
+              }
+              if (!src.citation && src.chunk_id !== undefined && src.chunk_id !== null) {
+                parts.push(`chunk ${src.chunk_id}`);
+              }
+              chip.title = src.excerpt || parts.join(" • ");
+              chip.innerHTML =
+                `<span class="source-index">[${src.index || index + 1}]</span>` +
+                `<span class="source-meta">${escapeHtml(parts.join(" · "))}</span>`;
+              list.appendChild(chip);
             }
-            if (!src.citation && src.chunk_id !== undefined && src.chunk_id !== null) {
-              parts.push(`chunk ${src.chunk_id}`);
-            }
-            chip.title = src.excerpt || parts.join(" • ");
-            chip.innerHTML =
-              `<span class="source-index">[${src.index || index + 1}]</span>` +
-              `<span class="source-meta">${escapeHtml(parts.join(" · "))}</span>`;
-            list.appendChild(chip);
           });
 
           sourcesSection.appendChild(label);
@@ -575,9 +749,10 @@
       const sub = document.createElement("div");
       sub.className = "attachment-sub";
       if (item.status === "uploading") {
-        sub.textContent = `${formatFileSize(item.size)} · Uploading ${item.progress}%`;
+        const stageText = item.stage ? ` · ${item.stage}` : ` · Uploading ${item.progress}%`;
+        sub.textContent = `${formatFileSize(item.size)}${stageText}`;
       } else if (item.status === "success") {
-        sub.textContent = `${formatFileSize(item.size)} · Uploaded`;
+        sub.textContent = `${formatFileSize(item.size)} · ${item.stage || "Ready for investigation"}`;
       } else if (item.status === "error") {
         sub.textContent = item.errorMessage || "Upload failed";
       } else {
@@ -597,6 +772,18 @@
         info.appendChild(progress);
       }
 
+      if (item.status === "error" && item.jobId) {
+        const retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.className = "attachment-retry-btn";
+        retryBtn.textContent = "Retry";
+        retryBtn.addEventListener("click", () => retryUploadJob(item));
+        chip.appendChild(info);
+        chip.appendChild(retryBtn);
+      } else {
+        chip.appendChild(info);
+      }
+
       const removeBtn = document.createElement("button");
       removeBtn.type = "button";
       removeBtn.className = "attachment-remove";
@@ -608,7 +795,6 @@
         "</svg>";
       removeBtn.addEventListener("click", () => removeAttachment(item.id));
 
-      chip.appendChild(info);
       chip.appendChild(removeBtn);
       els.attachmentList.appendChild(chip);
     }
@@ -688,6 +874,16 @@
     }
   }
 
+  async function loadSchemas() {
+    try {
+      const data = await apiRequest("/api/schemas");
+      state.schemas = Array.isArray(data.databases) ? data.databases : [];
+      renderSchemas();
+    } catch (_) {
+      // Non-fatal on older/minimal test doubles without /api/schemas
+    }
+  }
+
   function startNewChat() {
     clearError();
     state.activeConversationId = null;
@@ -733,6 +929,7 @@
       });
       state.documents = state.documents.filter((d) => d.id !== documentId);
       renderDocuments();
+      await loadSchemas();
     } catch (err) {
       showError(err.message);
     }
@@ -780,6 +977,8 @@
         role: "assistant",
         content: response.answer,
         sources: Array.isArray(response.sources) ? response.sources : [],
+        retrieval_mode: response.retrieval_mode || null,
+        route: response.route || null,
       };
 
       let targetConv = state.conversations.find((c) => c.id === convId);
@@ -842,6 +1041,8 @@
         size: file.size,
         progress: 0,
         status: "uploading",
+        stage: "Detecting source",
+        jobId: null,
         errorMessage: null,
         xhr: null,
       };
@@ -864,6 +1065,30 @@
     }
   }
 
+  async function retryUploadJob(attachment) {
+    if (!attachment.jobId) return;
+    attachment.status = "uploading";
+    attachment.stage = "Retrying ingestion";
+    attachment.progress = 35;
+    attachment.errorMessage = null;
+    renderAttachments();
+    try {
+      await apiRequest(`/api/jobs/${encodeURIComponent(attachment.jobId)}/retry`, {
+        method: "POST",
+      });
+      attachment.status = "success";
+      attachment.stage = "Ready for investigation";
+      attachment.progress = 100;
+      renderAttachments();
+      await Promise.all([loadDocuments(), loadSchemas()]);
+    } catch (err) {
+      attachment.status = "error";
+      attachment.errorMessage = err.message || "Retry failed.";
+      renderAttachments();
+      showError(attachment.errorMessage);
+    }
+  }
+
   function performSingleUpload(attachment) {
     const formData = new FormData();
     formData.append("files", attachment.file, attachment.name);
@@ -875,6 +1100,7 @@
     xhr.upload.addEventListener("progress", (event) => {
       if (event.lengthComputable) {
         attachment.progress = Math.round((event.loaded / event.total) * 100);
+        attachment.stage = attachment.progress < 100 ? `Uploading ${attachment.progress}%` : "Indexing source";
         renderAttachments();
       }
     });
@@ -888,14 +1114,29 @@
       }
 
       if (xhr.status >= 200 && xhr.status < 300) {
+        const jobs = Array.isArray(payload.jobs) ? payload.jobs : [];
+        const matchedJob = jobs[0];
         attachment.status = "success";
         attachment.progress = 100;
+        attachment.jobId = matchedJob ? matchedJob.job_id : null;
+        attachment.stage = matchedJob ? matchedJob.stage : "Ready for investigation";
         renderAttachments();
-        await loadDocuments();
+        await Promise.all([loadDocuments(), loadSchemas()]);
       } else {
         attachment.status = "error";
         attachment.errorMessage =
           payload.detail || payload.message || `Upload failed (${xhr.status})`;
+        try {
+          const jobsData = await apiRequest("/api/jobs");
+          const failed = (jobsData.jobs || []).find(
+            (j) => j.filename === attachment.name && j.status === "failed"
+          );
+          if (failed) {
+            attachment.jobId = failed.job_id;
+          }
+        } catch (_) {
+          // Ignore job lookup error when showing original upload error
+        }
         renderAttachments();
         showError(attachment.errorMessage);
       }
@@ -993,15 +1234,57 @@
     }
   });
 
+  if (els.schemaModalClose) {
+    els.schemaModalClose.addEventListener("click", closeSchemaModal);
+  }
+  if (els.schemaModalBackdrop) {
+    els.schemaModalBackdrop.addEventListener("click", closeSchemaModal);
+  }
+
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && isMobileViewport()) {
-      setMobileSidebarOpen(false);
+    if (e.key === "Escape") {
+      closeSchemaModal();
+      if (isMobileViewport()) {
+        setMobileSidebarOpen(false);
+      }
     }
   });
 
+  function applyTheme(theme) {
+    const resolved = normalizeTheme(theme);
+    if (resolved === "default") {
+      document.documentElement.removeAttribute("data-theme");
+    } else {
+      document.documentElement.setAttribute("data-theme", resolved);
+    }
+    if (els.themeSelect) {
+      els.themeSelect.value = resolved;
+    }
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, resolved);
+    } catch (_) {
+      // Ignore storage errors in private/restricted browsing modes.
+    }
+  }
+
+  function initTheme() {
+    let savedTheme = "default";
+    try {
+      savedTheme = localStorage.getItem(THEME_STORAGE_KEY) || "default";
+    } catch (_) {
+      savedTheme = "default";
+    }
+    applyTheme(savedTheme);
+  }
+
   // Initial load
+  initTheme();
+  if (els.themeSelect) {
+    els.themeSelect.addEventListener("change", (e) => applyTheme(e.target.value));
+  }
   loadHealth();
   loadHistory();
   loadDocuments();
+  loadSchemas();
   updateSendButtonState();
 })();
