@@ -11,6 +11,7 @@ import inspect
 import logging
 import os
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -21,6 +22,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
+from pymongo import DESCENDING, MongoClient
+from pymongo.errors import PyMongoError
 
 from generation.answer import AnswerGenerationError, AnswerGenerator, AnswerResult
 from generation.llm import GeminiLLMClient, LLMConfigurationError, LLMError
@@ -287,6 +290,164 @@ class DocumentRegistry:
 
     def clear(self) -> None:
         self._documents.clear()
+
+
+class MongoConversationStore:
+    """MongoDB Atlas-backed store for Hyper-RAG conversation history."""
+
+    def __init__(self, collection: Any) -> None:
+        self._collection = collection
+        self._ensure_indexes()
+
+    def _ensure_indexes(self) -> None:
+        if hasattr(self._collection, "create_index"):
+            self._collection.create_index("id", unique=True)
+            self._collection.create_index([("updated_at", DESCENDING)])
+
+    def list_conversations(self) -> list[ConversationRecord]:
+        cursor = self._collection.find({}, {"_id": 0}).sort("updated_at", DESCENDING)
+        return [ConversationRecord(**doc) for doc in cursor]
+
+    def get_conversation(self, conversation_id: str) -> Optional[ConversationRecord]:
+        doc = self._collection.find_one({"id": conversation_id}, {"_id": 0})
+        return ConversationRecord(**doc) if doc else None
+
+    def get_or_create(
+        self, conversation_id: Optional[str], initial_title: str = "New conversation"
+    ) -> ConversationRecord:
+        if conversation_id:
+            existing = self.get_conversation(conversation_id)
+            if existing is not None:
+                return existing
+
+        new_id = conversation_id or str(uuid.uuid4())
+        now = _utc_now_iso()
+        record = ConversationRecord(
+            id=new_id,
+            title=initial_title,
+            created_at=now,
+            updated_at=now,
+            messages=[],
+        )
+        self._collection.replace_one({"id": new_id}, record.model_dump(), upsert=True)
+        return record
+
+    def append_turn(
+        self,
+        conversation_id: Optional[str],
+        user_message: str,
+        assistant_answer: str,
+        sources: list[SourceItem],
+    ) -> ConversationRecord:
+        existing = self.get_conversation(conversation_id) if conversation_id else None
+        if existing is None:
+            record = self.get_or_create(
+                conversation_id,
+                initial_title=_derive_title(user_message),
+            )
+        else:
+            record = existing
+            if not record.messages or record.title == "New conversation":
+                record.title = _derive_title(user_message)
+
+        now = _utc_now_iso()
+        record.messages.append(
+            StoredMessage(role="user", content=user_message, sources=[], created_at=now)
+        )
+        record.messages.append(
+            StoredMessage(
+                role="assistant",
+                content=assistant_answer,
+                sources=sources,
+                created_at=now,
+            )
+        )
+        record.updated_at = now
+        self._collection.replace_one({"id": record.id}, record.model_dump(), upsert=True)
+        return record
+
+    def delete_conversation(self, conversation_id: str) -> bool:
+        result = self._collection.delete_one({"id": conversation_id})
+        return bool(getattr(result, "deleted_count", 0) > 0)
+
+    def clear(self) -> None:
+        self._collection.delete_many({})
+
+
+class MongoDocumentRegistry:
+    """MongoDB Atlas-backed store for uploaded document metadata."""
+
+    def __init__(self, collection: Any) -> None:
+        self._collection = collection
+        self._ensure_indexes()
+
+    def _ensure_indexes(self) -> None:
+        if hasattr(self._collection, "create_index"):
+            self._collection.create_index("id", unique=True)
+            self._collection.create_index([("uploaded_at", DESCENDING)])
+
+    def add_documents(self, docs: Sequence[DocumentInfo]) -> None:
+        for doc in docs:
+            self._collection.replace_one({"id": doc.id}, doc.model_dump(), upsert=True)
+
+    def list_documents(self) -> list[DocumentInfo]:
+        cursor = self._collection.find({}, {"_id": 0}).sort("uploaded_at", DESCENDING)
+        return [DocumentInfo(**doc) for doc in cursor]
+
+    def get_document(self, document_id: str) -> Optional[DocumentInfo]:
+        doc = self._collection.find_one({"id": document_id}, {"_id": 0})
+        return DocumentInfo(**doc) if doc else None
+
+    def delete_document(self, document_id: str) -> bool:
+        result = self._collection.delete_one({"id": document_id})
+        return bool(getattr(result, "deleted_count", 0) > 0)
+
+    def clear(self) -> None:
+        self._collection.delete_many({})
+
+
+def _build_persistence_stores(
+    *,
+    mongo_database: Optional[Any] = None,
+) -> tuple[Any, Any, str, Optional[MongoClient]]:
+    """Initialize MongoDB Atlas stores when configured, otherwise fall back to memory."""
+    if mongo_database is not None:
+        return (
+            MongoConversationStore(mongo_database["conversations"]),
+            MongoDocumentRegistry(mongo_database["documents"]),
+            "mongodb_atlas",
+            None,
+        )
+
+    mongo_uri = (
+        os.getenv("MONGODB_URI")
+        or os.getenv("MONGO_DB_URL")
+        or os.getenv("MONGO_URI")
+        or os.getenv("MONGODB_URL")
+        or ""
+    ).strip()
+    if not mongo_uri:
+        return ConversationStore(), DocumentRegistry(), "in_memory", None
+
+    db_name = os.getenv("MONGODB_DB_NAME", "hyper_rag").strip() or "hyper_rag"
+    timeout_ms = int(os.getenv("MONGODB_TIMEOUT_MS", "5000"))
+
+    client: Optional[MongoClient] = None
+    try:
+        client = MongoClient(mongo_uri, serverSelectionTimeoutMS=timeout_ms)
+        client.admin.command("ping")
+        db = client[db_name]
+        return (
+            MongoConversationStore(db["conversations"]),
+            MongoDocumentRegistry(db["documents"]),
+            "mongodb_atlas",
+            client,
+        )
+    except PyMongoError as exc:
+        logger.warning("MongoDB Atlas connection failed (%s); falling back to memory.", type(exc).__name__)
+        if client is not None:
+            client.close()
+        return ConversationStore(), DocumentRegistry(), "mongodb_unavailable", None
 
 
 # ---------------------------------------------------------------------------
@@ -592,14 +753,36 @@ def create_app(
     *,
     llm_client: Optional[GeminiLLMClient] = None,
     answer_generator: Optional[AnswerGenerator] = None,
-    conversation_store: Optional[ConversationStore] = None,
-    document_registry: Optional[DocumentRegistry] = None,
+    conversation_store: Optional[Any] = None,
+    document_registry: Optional[Any] = None,
+    mongo_database: Optional[Any] = None,
 ) -> FastAPI:
     """Create and configure the Hyper-RAG FastAPI application."""
+    if conversation_store is not None and document_registry is not None:
+        resolved_conv_store = conversation_store
+        resolved_doc_registry = document_registry
+        db_backend = "custom"
+        mongo_client = None
+    else:
+        default_conv, default_docs, db_backend, mongo_client = _build_persistence_stores(
+            mongo_database=mongo_database
+        )
+        resolved_conv_store = conversation_store or default_conv
+        resolved_doc_registry = document_registry or default_docs
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            if _app.state.mongo_client is not None:
+                _app.state.mongo_client.close()
+
     application = FastAPI(
         title="Hyper-RAG API",
         description="Retrieval-Augmented Generation backend powered by Google Gemini.",
         version="1.0.0",
+        lifespan=_lifespan,
     )
 
     allowed_origins = _parse_cors_origins()
@@ -611,8 +794,10 @@ def create_app(
         allow_headers=["*"],
     )
 
-    application.state.conversation_store = conversation_store or ConversationStore()
-    application.state.document_registry = document_registry or DocumentRegistry()
+    application.state.conversation_store = resolved_conv_store
+    application.state.document_registry = resolved_doc_registry
+    application.state.database_backend = db_backend
+    application.state.mongo_client = mongo_client
     application.state.answer_generator = answer_generator or AnswerGenerator(llm_client=llm_client)
 
     if FRONTEND_DIR.exists():
@@ -655,6 +840,14 @@ def create_app(
             content={"detail": str(exc)},
         )
 
+    @application.exception_handler(PyMongoError)
+    async def mongo_error_handler(_request: Request, exc: PyMongoError) -> JSONResponse:
+        logger.exception("MongoDB operation failed: %s", type(exc).__name__)
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"detail": "Database service is temporarily unavailable."},
+        )
+
     @application.exception_handler(Exception)
     async def generic_error_handler(_request: Request, exc: Exception) -> JSONResponse:
         logger.exception("Unhandled error in Hyper-RAG backend: %s", type(exc).__name__)
@@ -689,6 +882,7 @@ def create_app(
     async def health_check() -> HealthResponse:
         """Return application health, module readiness, and supported file formats."""
         modules, missing = inspect_module_readiness()
+        modules["database"] = application.state.database_backend
         return HealthResponse(
             status="ok",
             application="Hyper-RAG",

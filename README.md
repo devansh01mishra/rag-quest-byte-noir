@@ -52,9 +52,11 @@ Create a `.env` file in the project root (do not commit actual keys):
 ```env
 GEMINI_API_KEY=your_api_key
 GEMINI_MODEL=gemini-3.5-flash-lite
+MONGODB_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/?retryWrites=true&w=majority
+MONGODB_DB_NAME=hyper_rag
 ```
 
-### Gemini Configuration Options
+### Configuration Options
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
@@ -63,6 +65,8 @@ GEMINI_MODEL=gemini-3.5-flash-lite
 | `GEMINI_TEMPERATURE` | No | `0.2` | Sampling temperature (`0.0` to `2.0`) |
 | `GEMINI_MAX_OUTPUT_TOKENS` | No | `2048` | Maximum tokens generated per response |
 | `GEMINI_TIMEOUT_SECONDS` | No | `60.0` | Request timeout in seconds |
+| `MONGODB_URI` | No | — | MongoDB Atlas connection string (`conversations` & `documents` persistence; uses in-memory fallback when unset) |
+| `MONGODB_DB_NAME` | No | `hyper_rag` | Target MongoDB database name |
 | `CORS_ORIGINS` | No | `*` | Comma-separated allowed CORS origins |
 
 ## Running the FastAPI Server

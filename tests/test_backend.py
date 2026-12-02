@@ -14,6 +14,13 @@ from backend.main import create_app
 from generation.llm import GeminiLLMClient
 
 
+@pytest.fixture(autouse=True)
+def _isolate_mongo_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prevent unit tests from connecting to a live MongoDB Atlas cluster in .env."""
+    for var in ("MONGODB_URI", "MONGO_DB_URL", "MONGO_URI", "MONGODB_URL"):
+        monkeypatch.delenv(var, raising=False)
+
+
 def _make_mock_llm_client(
     monkeypatch: pytest.MonkeyPatch, answer_text: str = "Mocked Gemini answer."
 ) -> tuple[GeminiLLMClient, MagicMock]:
@@ -305,3 +312,96 @@ def test_cors_headers_present(monkeypatch: pytest.MonkeyPatch) -> None:
     res = client.get("/", headers={"Origin": "http://localhost:3000"})
     assert res.status_code == 200
     assert res.headers.get("access-control-allow-origin") == "*"
+
+
+class _FakeMongoCursor:
+    def __init__(self, docs: list[dict]) -> None:
+        self._docs = docs
+
+    def sort(self, field: str, direction: int) -> list[dict]:
+        return sorted(self._docs, key=lambda d: d.get(field, ""), reverse=(direction < 0))
+
+
+class _FakeMongoCollection:
+    def __init__(self) -> None:
+        self._items: dict[str, dict] = {}
+        self.indexes: list = []
+
+    def create_index(self, keys, **kwargs) -> None:
+        self.indexes.append((keys, kwargs))
+
+    def find(self, _query: dict, _projection: dict) -> _FakeMongoCursor:
+        return _FakeMongoCursor([dict(v) for v in self._items.values()])
+
+    def find_one(self, query: dict, _projection: dict) -> dict | None:
+        item = self._items.get(query["id"])
+        return dict(item) if item is not None else None
+
+    def replace_one(self, query: dict, doc: dict, upsert: bool = False) -> None:
+        if query["id"] in self._items or upsert:
+            self._items[query["id"]] = dict(doc)
+
+    def delete_one(self, query: dict) -> SimpleNamespace:
+        existed = self._items.pop(query["id"], None) is not None
+        return SimpleNamespace(deleted_count=1 if existed else 0)
+
+    def delete_many(self, _query: dict) -> SimpleNamespace:
+        count = len(self._items)
+        self._items.clear()
+        return SimpleNamespace(deleted_count=count)
+
+
+def test_mongodb_atlas_persistence_workflow(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_fake_member_modules(monkeypatch)
+    llm, _ = _make_mock_llm_client(monkeypatch, answer_text="Persisted in Atlas.")
+    fake_db = {
+        "conversations": _FakeMongoCollection(),
+        "documents": _FakeMongoCollection(),
+    }
+
+    app = create_app(llm_client=llm, mongo_database=fake_db)
+    client = TestClient(app)
+
+    health = client.get("/").json()
+    assert health["modules"]["database"] == "mongodb_atlas"
+
+    upload_res = client.post(
+        "/api/upload",
+        files=[("files", ("atlas.txt", io.BytesIO(b"Mongo test"), "text/plain"))],
+    )
+    assert upload_res.status_code == 200
+    assert len(fake_db["documents"]._items) == 1
+
+    chat_res = client.post("/api/chat", json={"message": "What is stored?"})
+    assert chat_res.status_code == 200
+    conv_id = chat_res.json()["conversation_id"]
+    assert conv_id in fake_db["conversations"]._items
+
+    # Re-instantiate app with same fake DB to confirm persistence across restarts
+    app_restarted = create_app(llm_client=llm, mongo_database=fake_db)
+    restarted_client = TestClient(app_restarted)
+    assert restarted_client.get("/api/history").json()["total"] == 1
+    assert restarted_client.get("/api/documents").json()["total"] == 1
+
+    del_res = restarted_client.delete(f"/api/history/{conv_id}")
+    assert del_res.status_code == 200
+    assert len(fake_db["conversations"]._items) == 0
+
+
+def test_mongodb_uri_failure_falls_back_safely(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("MONGODB_URI", "mongodb+srv://user:secretpass@cluster0.example.mongodb.net/")
+
+    def _failing_client(*args, **kwargs):
+        raise ServerSelectionTimeoutError("connection timed out")
+
+    monkeypatch.setattr("backend.main.MongoClient", _failing_client)
+
+    app = create_app()
+    client = TestClient(app)
+    res = client.get("/")
+    assert res.status_code == 200
+    assert res.json()["modules"]["database"] == "mongodb_unavailable"
+    assert "secretpass" not in res.text

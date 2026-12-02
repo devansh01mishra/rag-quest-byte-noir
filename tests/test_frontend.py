@@ -17,7 +17,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
 
 
-def test_frontend_static_routes_served() -> None:
+def test_frontend_static_routes_served(monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in ("MONGODB_URI", "MONGO_DB_URL", "MONGO_URI", "MONGODB_URL"):
+        monkeypatch.delenv(var, raising=False)
     app = create_app()
     client = TestClient(app)
 
