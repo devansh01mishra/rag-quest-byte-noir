@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hyper-RAG — Document Research Assistant</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Mobile sidebar backdrop -->
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+
+    <!-- Left Sidebar -->
+    <aside id="sidebar" class="sidebar" aria-label="Navigation and documents">
+      <div class="sidebar-header">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+            </svg>
+          </span>
+          <span class="brand-name">Hyper-RAG</span>
+        </div>
+        <button
+          id="sidebar-close-btn"
+          class="icon-btn mobile-only"
+          type="button"
+          aria-label="Close sidebar"
+          title="Close sidebar"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="sidebar-actions">
+        <button id="new-chat-btn" class="new-chat-btn" type="button" title="Start a new conversation">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          <span>New Chat</span>
+        </button>
+
+        <div class="search-box">
+          <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8" />
+            <path d="m21 21-4.3-4.3" />
+          </svg>
+          <input
+            id="history-search-input"
+            class="search-input"
+            type="search"
+            placeholder="Search conversations..."
+            aria-label="Search conversation history"
+          />
+        </div>
+      </div>
+
+      <div class="sidebar-scroll">
+        <!-- Recent Conversations -->
+        <section class="sidebar-section" aria-labelledby="conversations-heading">
+          <div class="section-header">
+            <h2 id="conversations-heading" class="section-title">Recent Conversations</h2>
+          </div>
+          <ul id="conversation-list" class="item-list" role="list"></ul>
+          <p id="conversations-empty" class="empty-note">No conversations yet.</p>
+        </section>
+
+        <!-- Uploaded Documents -->
+        <section class="sidebar-section" aria-labelledby="documents-heading">
+          <div class="section-header">
+            <h2 id="documents-heading" class="section-title">Uploaded Documents</h2>
+            <span id="documents-count" class="count-badge">0</span>
+          </div>
+          <ul id="document-list" class="item-list" role="list"></ul>
+          <p id="documents-empty" class="empty-note">No documents uploaded yet.</p>
+        </section>
+      </div>
+    </aside>
+
+    <!-- Main Content Area -->
+    <main id="main-area" class="main-area">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button
+            id="sidebar-toggle-btn"
+            class="icon-btn"
+            type="button"
+            aria-label="Toggle sidebar"
+            aria-expanded="true"
+            title="Toggle sidebar"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <rect width="18" height="18" x="3" y="3" rx="2" />
+              <path d="M9 3v18" />
+            </svg>
+          </button>
+          <h1 id="active-chat-title" class="chat-title">New conversation</h1>
+        </div>
+        <div class="topbar-right">
+          <span id="status-indicator" class="status-pill" title="Backend connection status">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="status-text">Checking...</span>
+          </span>
+        </div>
+      </header>
+
+      <!-- Global Drop Zone Overlay -->
+      <div id="drop-overlay" class="drop-overlay" hidden aria-hidden="true">
+        <div class="drop-overlay-card">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="17 8 12 3 7 8" />
+            <line x1="12" x2="12" y1="3" y2="15" />
+          </svg>
+          <p class="drop-overlay-title">Drop documents to upload</p>
+          <p id="drop-overlay-formats" class="drop-overlay-subtitle">Release files to add them to your workspace</p>
+        </div>
+      </div>
+
+      <!-- Chat Stream / Welcome Screen -->
+      <div id="chat-viewport" class="chat-viewport" tabindex="0">
+        <!-- Welcome Screen -->
+        <section id="welcome-screen" class="welcome-screen" aria-labelledby="welcome-heading">
+          <div class="welcome-inner">
+            <h2 id="welcome-heading" class="welcome-heading">What would you like to explore?</h2>
+            <p class="welcome-description">
+              Upload your documents below and ask questions. Answers are grounded directly in your uploaded sources with clear citations.
+            </p>
+            <div class="suggested-grid" aria-label="Suggested questions">
+              <button type="button" class="suggestion-card" data-question="Summarize the key findings across my uploaded documents.">
+                <span class="suggestion-title">Summarize documents</span>
+                <span class="suggestion-text">Get a concise overview of key points across your files.</span>
+              </button>
+              <button type="button" class="suggestion-card" data-question="Compare the main concepts or recommendations between the documents.">
+                <span class="suggestion-title">Compare sources</span>
+                <span class="suggestion-text">Identify similarities, differences, and trade-offs.</span>
+              </button>
+              <button type="button" class="suggestion-card" data-question="Explain the methodology or core argument described in the text.">
+                <span class="suggestion-title">Explain a concept</span>
+                <span class="suggestion-text">Break down complex sections into clear explanations.</span>
+              </button>
+              <button type="button" class="suggestion-card" data-question="What specific evidence, metrics, or dates are cited in these documents?">
+                <span class="suggestion-title">Extract specific facts</span>
+                <span class="suggestion-text">Pull verified facts and references with source citations.</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Messages Container -->
+        <div id="messages-container" class="messages-container" role="log" aria-live="polite" hidden></div>
+      </div>
+
+      <!-- Error Banner -->
+      <div id="error-banner" class="error-banner" role="alert" hidden>
+        <span id="error-banner-text" class="error-banner-text"></span>
+        <button id="error-banner-close" class="icon-btn" type="button" aria-label="Dismiss error">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- Chat Input Area -->
+      <footer class="composer-wrapper">
+        <form id="chat-form" class="composer" novalidate>
+          <!-- Attached / Uploading File Previews -->
+          <div id="attachment-list" class="attachment-list" hidden aria-label="Attached files"></div>
+
+          <div class="composer-row">
+            <input id="file-input" type="file" multiple hidden aria-hidden="true" />
+            <button
+              id="attach-btn"
+              class="icon-btn composer-attach-btn"
+              type="button"
+              aria-label="Attach documents"
+              title="Upload documents (or drag and drop)"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+              </svg>
+            </button>
+
+            <textarea
+              id="chat-input"
+              class="chat-input"
+              rows="1"
+              placeholder="Ask a question about your documents..."
+              aria-label="Ask a question"
+            ></textarea>
+
+            <button
+              id="send-btn"
+              class="send-btn"
+              type="submit"
+              disabled
+              aria-label="Send message"
+              title="Send (Enter)"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 12h14" />
+                <path d="m12 5 7 7-7 7" />
+              </svg>
+            </button>
+          </div>
+
+          <div class="composer-hint">
+            <span>Press <kbd>Enter</kbd> to send, <kbd>Shift + Enter</kbd> for a new line, or drag files here to upload.</span>
+          </div>
+        </form>
+      </footer>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

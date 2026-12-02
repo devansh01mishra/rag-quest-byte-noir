@@ -1,0 +1,307 @@
+"""Integration and API tests for Hyper-RAG FastAPI backend."""
+
+from __future__ import annotations
+
+import io
+import sys
+from types import ModuleType, SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.main import create_app
+from generation.llm import GeminiLLMClient
+
+
+def _make_mock_llm_client(
+    monkeypatch: pytest.MonkeyPatch, answer_text: str = "Mocked Gemini answer."
+) -> tuple[GeminiLLMClient, MagicMock]:
+    monkeypatch.setenv("GEMINI_API_KEY", "test-api-key-123")
+    sdk = MagicMock()
+    sdk.models.generate_content.return_value = SimpleNamespace(
+        text=answer_text,
+        usage_metadata=SimpleNamespace(
+            prompt_token_count=50,
+            candidates_token_count=20,
+            total_token_count=70,
+        ),
+        candidates=[SimpleNamespace(finish_reason="STOP")],
+    )
+    return GeminiLLMClient(client=sdk), sdk
+
+
+def _install_fake_member_modules(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    retrieved_chunks: list[dict] | None = None,
+    support_delete: bool = True,
+) -> dict[str, list]:
+    """Register temporary in-memory Member 1 & Member 2 modules in sys.modules for testing."""
+    stored_docs: list[dict] = []
+    deleted_ids: list[str] = []
+
+    dp_pkg = ModuleType("document_processing")
+    dp_upload = ModuleType("document_processing.upload")
+    dp_upload.SUPPORTED_EXTENSIONS = [".txt", ".pdf", ".md"]  # type: ignore[attr-defined]
+
+    async def handle_uploads(files: list) -> list[dict]:
+        results = []
+        for idx, upload in enumerate(files, start=1):
+            content = await upload.read()
+            doc = {
+                "id": f"doc-{len(stored_docs) + idx}",
+                "name": upload.filename,
+                "file_type": f".{upload.filename.rsplit('.', 1)[-1].lower()}"
+                if "." in upload.filename
+                else "unknown",
+                "size": len(content),
+                "chunk_count": 3,
+                "status": "processed",
+            }
+            stored_docs.append(doc)
+            results.append(doc)
+        return results
+
+    dp_upload.handle_uploads = handle_uploads  # type: ignore[attr-defined]
+
+    re_pkg = ModuleType("retrieval_engine")
+    re_retriever = ModuleType("retrieval_engine.retriever")
+    re_vector_store = ModuleType("retrieval_engine.vector_store")
+
+    def retrieve(query: str, top_k: int = 5) -> list[dict]:
+        if retrieved_chunks is not None:
+            return retrieved_chunks[:top_k]
+        return [
+            {
+                "text": "Hyper-RAG processes uploaded files and answers with citations.",
+                "source": stored_docs[0]["name"] if stored_docs else "guide.txt",
+                "document_id": stored_docs[0]["id"] if stored_docs else "doc-1",
+                "page": 1,
+                "chunk_id": 0,
+                "score": 0.94,
+            }
+        ]
+
+    re_retriever.retrieve = retrieve  # type: ignore[attr-defined]
+    re_vector_store.list_documents = lambda: list(stored_docs)  # type: ignore[attr-defined]
+
+    if support_delete:
+        def delete_document(doc_id: str) -> bool:
+            deleted_ids.append(doc_id)
+            return True
+
+        re_vector_store.delete_document = delete_document  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "document_processing", dp_pkg)
+    monkeypatch.setitem(sys.modules, "document_processing.upload", dp_upload)
+    monkeypatch.setitem(sys.modules, "retrieval_engine", re_pkg)
+    monkeypatch.setitem(sys.modules, "retrieval_engine.retriever", re_retriever)
+    monkeypatch.setitem(sys.modules, "retrieval_engine.vector_store", re_vector_store)
+
+    return {"stored_docs": stored_docs, "deleted_ids": deleted_ids}
+
+
+# ---------------------------------------------------------------------------
+# Health & Missing-Module Integration Tests
+# ---------------------------------------------------------------------------
+
+
+def test_health_endpoint_reports_module_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    app = create_app()
+    client = TestClient(app)
+
+    res = client.get("/")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "ok"
+    assert body["application"] == "Hyper-RAG"
+    assert body["modules"]["generation"] == "ready"
+    assert body["modules"]["document_processing"] == "not_implemented"
+    assert body["modules"]["retrieval_engine"] == "not_implemented"
+    assert "retrieval_engine.retriever" in body["missing_interfaces"]
+
+
+def test_chat_returns_503_when_retrieval_engine_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    llm, _ = _make_mock_llm_client(monkeypatch)
+    app = create_app(llm_client=llm)
+    client = TestClient(app)
+
+    res = client.post("/api/chat", json={"message": "What is inside the document?"})
+    assert res.status_code == 503
+    body = res.json()
+    assert body["missing_module"] == "retrieval_engine"
+    assert "not yet implemented" in body["detail"].lower()
+
+
+def test_upload_returns_503_when_document_processing_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    llm, _ = _make_mock_llm_client(monkeypatch)
+    app = create_app(llm_client=llm)
+    client = TestClient(app)
+
+    res = client.post(
+        "/api/upload",
+        files=[("files", ("notes.txt", io.BytesIO(b"hello world"), "text/plain"))],
+    )
+    assert res.status_code == 503
+    body = res.json()
+    assert body["missing_module"] == "document_processing.upload"
+
+
+# ---------------------------------------------------------------------------
+# Full End-to-End Integration Tests (with mocked Member 1, Member 2, Gemini)
+# ---------------------------------------------------------------------------
+
+
+def test_full_upload_chat_history_and_delete_workflow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = _install_fake_member_modules(monkeypatch)
+    llm, sdk = _make_mock_llm_client(
+        monkeypatch,
+        answer_text="According to notes.txt [Source 1], Hyper-RAG grounds answers.",
+    )
+    app = create_app(llm_client=llm)
+    client = TestClient(app)
+
+    # 1. Health shows all modules ready & supported formats from Member 1
+    health = client.get("/").json()
+    assert health["modules"]["document_processing"] == "ready"
+    assert health["modules"]["retrieval_engine"] == "ready"
+    assert health["supported_formats"] == [".md", ".pdf", ".txt"]
+
+    # 2. Multiple document upload
+    upload_res = client.post(
+        "/api/upload",
+        files=[
+            ("files", ("notes.txt", io.BytesIO(b"Hyper-RAG notes"), "text/plain")),
+            ("files", ("summary.md", io.BytesIO(b"# Summary"), "text/markdown")),
+        ],
+    )
+    assert upload_res.status_code == 200
+    upload_data = upload_res.json()
+    assert upload_data["total_uploaded"] == 2
+    assert len(upload_data["documents"]) == 2
+
+    # 3. Document listing
+    docs_res = client.get("/api/documents")
+    assert docs_res.status_code == 200
+    assert docs_res.json()["total"] == 2
+
+    # 4. Chat endpoint (retrieval -> prompt -> mocked Gemini -> response + history)
+    chat_res = client.post(
+        "/api/chat",
+        json={"message": "How does Hyper-RAG answer questions?"},
+    )
+    assert chat_res.status_code == 200
+    chat_data = chat_res.json()
+    assert "Hyper-RAG grounds answers" in chat_data["answer"]
+    assert chat_data["has_context"] is True
+    assert len(chat_data["sources"]) == 1
+    assert chat_data["sources"][0]["document_name"] == "notes.txt"
+    conv_id = chat_data["conversation_id"]
+    assert chat_data["title"].startswith("How does Hyper-RAG")
+
+    # 5. Follow-up question preserves conversation history
+    followup_res = client.post(
+        "/api/chat",
+        json={"message": "Can you expand on that?", "conversation_id": conv_id},
+    )
+    assert followup_res.status_code == 200
+    assert followup_res.json()["conversation_id"] == conv_id
+    # Second call contents should include prior turn in conversation_history
+    last_contents = sdk.models.generate_content.call_args.kwargs["contents"]
+    assert "User: How does Hyper-RAG answer questions?" in last_contents
+
+    # 6. History listing
+    hist_res = client.get("/api/history")
+    assert hist_res.status_code == 200
+    hist_data = hist_res.json()
+    assert hist_data["total"] == 1
+    assert len(hist_data["conversations"][0]["messages"]) == 4
+
+    # 7. Delete conversation
+    del_hist = client.delete(f"/api/history/{conv_id}")
+    assert del_hist.status_code == 200
+    assert client.get("/api/history").json()["total"] == 0
+
+    # 8. Delete document
+    doc_id = upload_data["documents"][0]["id"]
+    del_doc = client.delete(f"/api/documents/{doc_id}")
+    assert del_doc.status_code == 200
+    assert doc_id in state["deleted_ids"]
+
+
+def test_upload_rejects_unsupported_extension_from_member1(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_fake_member_modules(monkeypatch)
+    llm, _ = _make_mock_llm_client(monkeypatch)
+    app = create_app(llm_client=llm)
+    client = TestClient(app)
+
+    res = client.post(
+        "/api/upload",
+        files=[("files", ("archive.zip", io.BytesIO(b"PK\x03\x04"), "application/zip"))],
+    )
+    assert res.status_code == 400
+    assert "Unsupported file format" in res.json()["detail"]
+
+
+def test_delete_document_returns_501_when_storage_delete_unsupported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_fake_member_modules(monkeypatch, support_delete=False)
+    llm, _ = _make_mock_llm_client(monkeypatch)
+    app = create_app(llm_client=llm)
+    client = TestClient(app)
+
+    res = client.delete("/api/documents/doc-1")
+    assert res.status_code == 501
+    assert "not supported" in res.json()["detail"].lower()
+
+
+def test_validation_and_error_responses_do_not_leak_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_fake_member_modules(monkeypatch)
+    secret_key = "SUPER_SECRET_GEMINI_KEY_VALUE"
+    monkeypatch.setenv("GEMINI_API_KEY", secret_key)
+
+    sdk = MagicMock()
+    sdk.models.generate_content.side_effect = RuntimeError("upstream boom")
+    llm = GeminiLLMClient(client=sdk)
+    app = create_app(llm_client=llm)
+    client = TestClient(app)
+
+    # Empty message -> 422
+    empty_res = client.post("/api/chat", json={"message": "   "})
+    assert empty_res.status_code == 422
+
+    # Invalid top_k -> 422
+    invalid_top_k = client.post("/api/chat", json={"message": "Hi", "top_k": 999})
+    assert invalid_top_k.status_code == 422
+
+    # Unknown conversation delete -> 404
+    missing_hist = client.delete("/api/history/nonexistent-id")
+    assert missing_hist.status_code == 404
+
+    # LLM failure -> structured error without API key exposure
+    fail_res = client.post("/api/chat", json={"message": "Summarize"})
+    assert fail_res.status_code == 502
+    assert secret_key not in fail_res.text
+
+
+def test_cors_headers_present(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    app = create_app()
+    client = TestClient(app)
+
+    res = client.get("/", headers={"Origin": "http://localhost:3000"})
+    assert res.status_code == 200
+    assert res.headers.get("access-control-allow-origin") == "*"
