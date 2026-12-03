@@ -5,6 +5,129 @@
   // Pure Helpers (also exported for Node-based tests when module is defined)
   // ---------------------------------------------------------------------------
 
+  const VALID_THEMES = ["default", "github", "dark_noir", "nothing"];
+  const DEFAULT_THEME = "default";
+  const THEME_LABELS = {
+    default: "Default",
+    github: "GitHub",
+    dark_noir: "Dark Noir",
+    nothing: "Nothing",
+  };
+
+  function resolveTheme(theme) {
+    const normalized = String(theme || "").trim().toLowerCase();
+    return VALID_THEMES.includes(normalized) ? normalized : DEFAULT_THEME;
+  }
+
+  function parseSourceCitation(src) {
+    const rawCitation = String((src && src.citation) || "").trim();
+    const docName = String(
+      (src && (src.document_name || src.source)) || "Document"
+    ).trim();
+    const match = rawCitation.match(/^\[([A-Z]+):\s*(.+)\]$/i);
+
+    if (match) {
+      const kind = match[1].toUpperCase();
+      const body = match[2].trim();
+
+      if (kind === "DOC") {
+        const pageMatch = body.match(/^(.+?)#(p\d+)$/i);
+        if (pageMatch) {
+          return {
+            category: "Document",
+            reference: `${pageMatch[1]} (#${pageMatch[2].toLowerCase()})`,
+          };
+        }
+        const sectionMatch = body.match(/^(.+?)#section:(.+)$/i);
+        if (sectionMatch) {
+          return {
+            category: "Document",
+            reference: `${sectionMatch[1]} (${sectionMatch[2]})`,
+          };
+        }
+        const hashIdx = body.indexOf("#");
+        if (hashIdx > 0) {
+          return {
+            category: "Document",
+            reference: `${body.slice(0, hashIdx)} (${body.slice(hashIdx + 1)})`,
+          };
+        }
+        return { category: "Document", reference: body };
+      }
+
+      if (kind === "LOG") {
+        const colonIdx = body.lastIndexOf(":");
+        if (colonIdx > 0) {
+          const filename = body.slice(0, colonIdx);
+          const lineRef = body.slice(colonIdx + 1);
+          return {
+            category: "Audit Log",
+            reference: `${filename} (line ${lineRef})`,
+          };
+        }
+        return { category: "Audit Log", reference: body };
+      }
+
+      if (kind === "EMAIL") {
+        return { category: "Email", reference: body };
+      }
+
+      if (kind === "SLACK") {
+        return { category: "Slack", reference: body };
+      }
+
+      if (kind === "SQL") {
+        return { category: "SQL Record", reference: body };
+      }
+
+      return { category: kind, reference: body };
+    }
+
+    let reference = docName;
+    if (src && src.page !== undefined && src.page !== null) {
+      reference = `${docName} (#p${src.page})`;
+    } else if (src && src.chunk_id !== undefined && src.chunk_id !== null) {
+      reference = `${docName} (chunk ${src.chunk_id})`;
+    }
+    return { category: "Document", reference };
+  }
+
+  function groupAndFormatSources(sources) {
+    if (!Array.isArray(sources) || sources.length === 0) return [];
+    const grouped = [];
+    const byKey = new Map();
+
+    sources.forEach((src, idx) => {
+      if (!src || typeof src !== "object") return;
+      const parsed = parseSourceCitation(src);
+      const key = `${parsed.category}::${parsed.reference}`;
+      const num = src.index || idx + 1;
+      const excerpt = String(src.excerpt || "").replace(/\s+/g, " ").trim();
+
+      if (byKey.has(key)) {
+        const existing = byKey.get(key);
+        if (!existing.indices.includes(num)) {
+          existing.indices.push(num);
+        }
+        if (!existing.excerpt && excerpt) {
+          existing.excerpt = excerpt;
+        }
+        return;
+      }
+
+      const entry = {
+        category: parsed.category,
+        reference: parsed.reference,
+        indices: [num],
+        excerpt,
+      };
+      byKey.set(key, entry);
+      grouped.push(entry);
+    });
+
+    return grouped;
+  }
+
   function escapeHtml(text) {
     return String(text)
       .replace(/&/g, "&amp;")
@@ -196,6 +319,10 @@
       deriveConversationTitle,
       filterConversations,
       renderMarkdown,
+      VALID_THEMES,
+      resolveTheme,
+      parseSourceCitation,
+      groupAndFormatSources,
     };
   }
 
@@ -233,6 +360,11 @@
     documentsCount: document.getElementById("documents-count"),
     mainArea: document.getElementById("main-area"),
     activeChatTitle: document.getElementById("active-chat-title"),
+    themeToggleBtn: document.getElementById("theme-toggle-btn"),
+    themeToggleSwatch: document.getElementById("theme-toggle-swatch"),
+    themeToggleLabel: document.getElementById("theme-toggle-label"),
+    themeMenu: document.getElementById("theme-menu"),
+    themeOptions: Array.from(document.querySelectorAll(".theme-option")),
     statusIndicator: document.getElementById("status-indicator"),
     statusText: document.getElementById("status-text"),
     dropOverlay: document.getElementById("drop-overlay"),
@@ -510,24 +642,52 @@
           label.className = "sources-label";
           label.textContent = "Sources";
 
-          const list = document.createElement("div");
+          const list = document.createElement("ul");
           list.className = "sources-list";
 
-          msg.sources.forEach((src, index) => {
-            const chip = document.createElement("div");
-            chip.className = "source-chip";
-            const parts = [src.citation || src.document_name || src.source || "Document"];
-            if (!src.citation && src.page !== undefined && src.page !== null) {
-              parts.push(`p. ${src.page}`);
+          const formattedSources = groupAndFormatSources(msg.sources);
+          formattedSources.forEach((entry) => {
+            const item = document.createElement("li");
+            item.className = "source-item";
+
+            const bullet = document.createElement("span");
+            bullet.className = "source-bullet";
+            bullet.setAttribute("aria-hidden", "true");
+            bullet.textContent = "•";
+
+            const content = document.createElement("div");
+            content.className = "source-body";
+
+            const headline = document.createElement("div");
+            headline.className = "source-headline";
+
+            const category = document.createElement("span");
+            category.className = "source-category";
+            category.textContent = `${entry.category}:`;
+
+            const ref = document.createElement("code");
+            ref.className = "source-ref";
+            ref.textContent = entry.reference;
+
+            const indexTag = document.createElement("span");
+            indexTag.className = "source-index-tag";
+            indexTag.textContent = `[${entry.indices.join(", ")}]`;
+
+            headline.appendChild(category);
+            headline.appendChild(ref);
+            headline.appendChild(indexTag);
+            content.appendChild(headline);
+
+            if (entry.excerpt) {
+              const excerptEl = document.createElement("p");
+              excerptEl.className = "source-excerpt";
+              excerptEl.textContent = entry.excerpt;
+              content.appendChild(excerptEl);
             }
-            if (!src.citation && src.chunk_id !== undefined && src.chunk_id !== null) {
-              parts.push(`chunk ${src.chunk_id}`);
-            }
-            chip.title = src.excerpt || parts.join(" • ");
-            chip.innerHTML =
-              `<span class="source-index">[${src.index || index + 1}]</span>` +
-              `<span class="source-meta">${escapeHtml(parts.join(" · "))}</span>`;
-            list.appendChild(chip);
+
+            item.appendChild(bullet);
+            item.appendChild(content);
+            list.appendChild(item);
           });
 
           sourcesSection.appendChild(label);
@@ -915,6 +1075,49 @@
   // Event Wiring
   // ---------------------------------------------------------------------------
 
+  const THEME_STORAGE_KEY = "hyper-rag-theme";
+
+  function setThemeMenuOpen(open) {
+    if (!els.themeMenu || !els.themeToggleBtn) return;
+    els.themeMenu.hidden = !open;
+    els.themeToggleBtn.setAttribute("aria-expanded", String(open));
+  }
+
+  function applyTheme(theme, persist = true) {
+    const activeTheme = resolveTheme(theme);
+    document.documentElement.setAttribute("data-theme", activeTheme);
+    if (els.themeToggleSwatch) {
+      els.themeToggleSwatch.className = `theme-swatch theme-swatch-${activeTheme}`;
+    }
+    if (els.themeToggleLabel) {
+      els.themeToggleLabel.textContent = THEME_LABELS[activeTheme] || "Default";
+    }
+    if (Array.isArray(els.themeOptions)) {
+      els.themeOptions.forEach((option) => {
+        const isSelected = option.getAttribute("data-theme-choice") === activeTheme;
+        option.setAttribute("aria-checked", String(isSelected));
+      });
+    }
+    if (persist) {
+      try {
+        localStorage.setItem(THEME_STORAGE_KEY, activeTheme);
+      } catch (_) {
+        // Ignore storage errors in restricted browsing modes
+      }
+    }
+    return activeTheme;
+  }
+
+  function initTheme() {
+    let savedTheme = DEFAULT_THEME;
+    try {
+      savedTheme = localStorage.getItem(THEME_STORAGE_KEY) || DEFAULT_THEME;
+    } catch (_) {
+      savedTheme = DEFAULT_THEME;
+    }
+    applyTheme(savedTheme, false);
+  }
+
   els.sidebarToggleBtn.addEventListener("click", toggleSidebar);
   els.sidebarCloseBtn.addEventListener("click", () => setMobileSidebarOpen(false));
   els.sidebarBackdrop.addEventListener("click", () => setMobileSidebarOpen(false));
@@ -994,12 +1197,39 @@
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && isMobileViewport()) {
-      setMobileSidebarOpen(false);
+    if (e.key === "Escape") {
+      setThemeMenuOpen(false);
+      if (isMobileViewport()) {
+        setMobileSidebarOpen(false);
+      }
     }
   });
 
   // Initial load
+  if (els.themeToggleBtn && els.themeMenu) {
+    els.themeToggleBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = els.themeMenu.hidden;
+      setThemeMenuOpen(willOpen);
+    });
+
+    els.themeOptions.forEach((option) => {
+      option.addEventListener("click", () => {
+        const choice = option.getAttribute("data-theme-choice");
+        applyTheme(choice, true);
+        setThemeMenuOpen(false);
+        els.themeToggleBtn.focus();
+      });
+    });
+
+    document.addEventListener("click", (e) => {
+      if (!els.themeMenu.hidden && !e.target.closest(".theme-switcher")) {
+        setThemeMenuOpen(false);
+      }
+    });
+  }
+
+  initTheme();
   loadHealth();
   loadHistory();
   loadDocuments();

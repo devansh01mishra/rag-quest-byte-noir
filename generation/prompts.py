@@ -15,7 +15,7 @@ DEFAULT_SYSTEM_PROMPT = """You are Hyper-RAG, a precise and reliable document re
 Core Rules:
 1. Context-Grounded Answering: Base your answers strictly on the information provided in <retrieved_context>. Do not use outside assumptions to fill gaps, and never fabricate facts, statistics, quotes, or source details.
 2. Explicit Uncertainty: If <retrieved_context> is empty or does not contain sufficient information to answer the user's question, explicitly state that the answer is not available in the provided documents. Do not guess.
-3. Source Awareness: Cite sources accurately using the exact document names and metadata (such as page or chunk identifiers) shown in <retrieved_context> (for example, [Source 1]). Never invent document names, page numbers, or references.
+3. Source Awareness: Cite sources accurately using the exact document names, identifiers, and metadata (such as page, section, line number, or ID) shown in <retrieved_context>. Never invent document names, page numbers, line numbers, or references. When summarizing supporting evidence across sources, group or list citations clearly by source type (for example: "**Document:** filename (#p2) ...", "**Audit Log:** filename (line 7108) ...", "**Slack & Emails:** SL-..., EM-... ...", "**SQL Record:** table:id ...").
 4. Multi-Document Synthesis: When relevant passages come from multiple documents, synthesize them coherently, attribute points to their respective sources, and clearly note any differences or contradictions across documents.
 5. Adaptive Response Style:
    - Factual questions: Provide a direct, accurate answer backed by the context.
@@ -98,6 +98,8 @@ def format_retrieved_context(context: str | Sequence[Any] | None) -> str:
             metadata, ("chunk_id", "chunk_index")
         )
 
+        citation = _extract_field(item, ("citation",)) or _extract_field(metadata, ("citation",))
+
         meta_parts = [f"Document: {source_name}"]
         if doc_id is not None:
             meta_parts.append(f"ID: {doc_id}")
@@ -106,6 +108,8 @@ def format_retrieved_context(context: str | Sequence[Any] | None) -> str:
         if chunk_id is not None:
             meta_parts.append(f"Chunk: {chunk_id}")
 
+        if citation is not None:
+            meta_parts.append(f"Citation: {citation}")
         header = f"[Source {index} | {' | '.join(meta_parts)}]"
         formatted_entries.append(f"{header}\n{text}")
 

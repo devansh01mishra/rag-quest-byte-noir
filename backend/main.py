@@ -14,7 +14,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, status
@@ -294,25 +294,61 @@ class DocumentRegistry:
         self._documents.clear()
 
 
-class MongoConversationStore:
+class _MongoFallbackMixin:
+    """Shared runtime PyMongoError fallback helper for Atlas-backed stores."""
+
+    @staticmethod
+    def _run_with_fallback(mongo_op: Callable[[], Any], fallback_op: Callable[[], Any]) -> Any:
+        try:
+            return mongo_op()
+        except PyMongoError as exc:
+            logger.warning(
+                "MongoDB operation failed (%s); falling back to in-memory store.",
+                type(exc).__name__,
+            )
+            return fallback_op()
+
+
+class MongoConversationStore(_MongoFallbackMixin):
     """MongoDB Atlas-backed store for Hyper-RAG conversation history."""
 
     def __init__(self, collection: Any) -> None:
         self._collection = collection
+        self._fallback = ConversationStore()
         self._ensure_indexes()
 
     def _ensure_indexes(self) -> None:
         if hasattr(self._collection, "create_index"):
-            self._collection.create_index("id", unique=True)
-            self._collection.create_index([("updated_at", DESCENDING)])
+            self._run_with_fallback(
+                lambda: (
+                    self._collection.create_index("id", unique=True),
+                    self._collection.create_index([("updated_at", DESCENDING)]),
+                ),
+                lambda: None,
+            )
 
     def list_conversations(self) -> list[ConversationRecord]:
-        cursor = self._collection.find({}, {"_id": 0}).sort("updated_at", DESCENDING)
-        return [ConversationRecord(**doc) for doc in cursor]
+        def _mongo() -> list[ConversationRecord]:
+            cursor = self._collection.find({}, {"_id": 0}).sort("updated_at", DESCENDING)
+            records = [ConversationRecord(**doc) for doc in cursor]
+            for record in records:
+                self._fallback._conversations[record.id] = record
+            return records
+
+        return self._run_with_fallback(_mongo, self._fallback.list_conversations)
 
     def get_conversation(self, conversation_id: str) -> Optional[ConversationRecord]:
-        doc = self._collection.find_one({"id": conversation_id}, {"_id": 0})
-        return ConversationRecord(**doc) if doc else None
+        def _mongo() -> Optional[ConversationRecord]:
+            doc = self._collection.find_one({"id": conversation_id}, {"_id": 0})
+            if not doc:
+                return None
+            record = ConversationRecord(**doc)
+            self._fallback._conversations[record.id] = record
+            return record
+
+        return self._run_with_fallback(
+            _mongo, lambda: self._fallback.get_conversation(conversation_id)
+        )
 
     def get_or_create(
         self, conversation_id: Optional[str], initial_title: str = "New conversation"
@@ -331,7 +367,11 @@ class MongoConversationStore:
             updated_at=now,
             messages=[],
         )
-        self._collection.replace_one({"id": new_id}, record.model_dump(), upsert=True)
+        self._fallback._conversations[record.id] = record
+        self._run_with_fallback(
+            lambda: self._collection.replace_one({"id": new_id}, record.model_dump(), upsert=True),
+            lambda: None,
+        )
         return record
 
     def append_turn(
@@ -365,47 +405,88 @@ class MongoConversationStore:
             )
         )
         record.updated_at = now
-        self._collection.replace_one({"id": record.id}, record.model_dump(), upsert=True)
+        self._fallback._conversations[record.id] = record
+        self._run_with_fallback(
+            lambda: self._collection.replace_one(
+                {"id": record.id}, record.model_dump(), upsert=True
+            ),
+            lambda: None,
+        )
         return record
 
     def delete_conversation(self, conversation_id: str) -> bool:
-        result = self._collection.delete_one({"id": conversation_id})
-        return bool(getattr(result, "deleted_count", 0) > 0)
+        existed_local = self._fallback.delete_conversation(conversation_id)
+
+        def _mongo() -> bool:
+            result = self._collection.delete_one({"id": conversation_id})
+            return bool(getattr(result, "deleted_count", 0) > 0) or existed_local
+
+        return self._run_with_fallback(_mongo, lambda: existed_local)
 
     def clear(self) -> None:
-        self._collection.delete_many({})
+        self._fallback.clear()
+        self._run_with_fallback(lambda: self._collection.delete_many({}), lambda: None)
 
 
-class MongoDocumentRegistry:
+class MongoDocumentRegistry(_MongoFallbackMixin):
     """MongoDB Atlas-backed store for uploaded document metadata."""
 
     def __init__(self, collection: Any) -> None:
         self._collection = collection
+        self._fallback = DocumentRegistry()
         self._ensure_indexes()
 
     def _ensure_indexes(self) -> None:
         if hasattr(self._collection, "create_index"):
-            self._collection.create_index("id", unique=True)
-            self._collection.create_index([("uploaded_at", DESCENDING)])
+            self._run_with_fallback(
+                lambda: (
+                    self._collection.create_index("id", unique=True),
+                    self._collection.create_index([("uploaded_at", DESCENDING)]),
+                ),
+                lambda: None,
+            )
 
     def add_documents(self, docs: Sequence[DocumentInfo]) -> None:
-        for doc in docs:
-            self._collection.replace_one({"id": doc.id}, doc.model_dump(), upsert=True)
+        self._fallback.add_documents(docs)
+
+        def _mongo() -> None:
+            for doc in docs:
+                self._collection.replace_one({"id": doc.id}, doc.model_dump(), upsert=True)
+
+        self._run_with_fallback(_mongo, lambda: None)
 
     def list_documents(self) -> list[DocumentInfo]:
-        cursor = self._collection.find({}, {"_id": 0}).sort("uploaded_at", DESCENDING)
-        return [DocumentInfo(**doc) for doc in cursor]
+        def _mongo() -> list[DocumentInfo]:
+            cursor = self._collection.find({}, {"_id": 0}).sort("uploaded_at", DESCENDING)
+            docs = [DocumentInfo(**doc) for doc in cursor]
+            self._fallback.add_documents(docs)
+            return docs
+
+        return self._run_with_fallback(_mongo, self._fallback.list_documents)
 
     def get_document(self, document_id: str) -> Optional[DocumentInfo]:
-        doc = self._collection.find_one({"id": document_id}, {"_id": 0})
-        return DocumentInfo(**doc) if doc else None
+        def _mongo() -> Optional[DocumentInfo]:
+            doc = self._collection.find_one({"id": document_id}, {"_id": 0})
+            if not doc:
+                return None
+            info = DocumentInfo(**doc)
+            self._fallback.add_documents([info])
+            return info
+
+        return self._run_with_fallback(_mongo, lambda: self._fallback.get_document(document_id))
 
     def delete_document(self, document_id: str) -> bool:
-        result = self._collection.delete_one({"id": document_id})
-        return bool(getattr(result, "deleted_count", 0) > 0)
+        existed_local = self._fallback.delete_document(document_id)
+
+        def _mongo() -> bool:
+            result = self._collection.delete_one({"id": document_id})
+            return bool(getattr(result, "deleted_count", 0) > 0) or existed_local
+
+        return self._run_with_fallback(_mongo, lambda: existed_local)
 
     def clear(self) -> None:
-        self._collection.delete_many({})
+        self._fallback.clear()
+        self._run_with_fallback(lambda: self._collection.delete_many({}), lambda: None)
 
 
 def _build_persistence_stores(

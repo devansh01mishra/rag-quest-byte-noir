@@ -4,7 +4,24 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Hyper-RAG — Document Research Assistant</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Doto:wght@400..800&family=Space+Grotesk:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap"
+    rel="stylesheet"
+  />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("hyper-rag-theme");
+        var valid = { default: true, github: true, dark_noir: true, nothing: true };
+        document.documentElement.setAttribute("data-theme", valid[saved] ? saved : "default");
+      } catch (_) {
+        document.documentElement.setAttribute("data-theme", "default");
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/styles.css?v=3" />
 </head>
 <body>
   <div class="app-shell">
@@ -101,6 +118,57 @@
           <h1 id="active-chat-title" class="chat-title">New conversation</h1>
         </div>
         <div class="topbar-right">
+          <div class="theme-switcher">
+            <button
+              id="theme-toggle-btn"
+              class="theme-toggle-btn"
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-controls="theme-menu"
+              title="Switch theme"
+            >
+              <span id="theme-toggle-swatch" class="theme-swatch theme-swatch-default" aria-hidden="true"></span>
+              <span id="theme-toggle-label" class="theme-toggle-label">Default</span>
+              <svg class="theme-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+            <div id="theme-menu" class="theme-menu" role="menu" aria-label="Color theme" hidden>
+              <button type="button" class="theme-option" role="menuitemradio" aria-checked="true" data-theme-choice="default">
+                <span class="theme-swatch theme-swatch-default" aria-hidden="true"></span>
+                <span class="theme-option-copy">
+                  <span class="theme-option-name">Default</span>
+                  <span class="theme-option-desc">Classic Light</span>
+                </span>
+                <span class="theme-option-check" aria-hidden="true">✓</span>
+              </button>
+              <button type="button" class="theme-option" role="menuitemradio" aria-checked="false" data-theme-choice="github">
+                <span class="theme-swatch theme-swatch-github" aria-hidden="true"></span>
+                <span class="theme-option-copy">
+                  <span class="theme-option-name">GitHub</span>
+                  <span class="theme-option-desc">Primer Dark</span>
+                </span>
+                <span class="theme-option-check" aria-hidden="true">✓</span>
+              </button>
+              <button type="button" class="theme-option" role="menuitemradio" aria-checked="false" data-theme-choice="dark_noir">
+                <span class="theme-swatch theme-swatch-dark_noir" aria-hidden="true"></span>
+                <span class="theme-option-copy">
+                  <span class="theme-option-name">Dark Noir</span>
+                  <span class="theme-option-desc">Editorial Noir</span>
+                </span>
+                <span class="theme-option-check" aria-hidden="true">✓</span>
+              </button>
+              <button type="button" class="theme-option" role="menuitemradio" aria-checked="false" data-theme-choice="nothing">
+                <span class="theme-swatch theme-swatch-nothing" aria-hidden="true"></span>
+                <span class="theme-option-copy">
+                  <span class="theme-option-name">Nothing</span>
+                  <span class="theme-option-desc">Nothing OS</span>
+                </span>
+                <span class="theme-option-check" aria-hidden="true">✓</span>
+              </button>
+            </div>
+          </div>
           <span id="status-indicator" class="status-pill" title="Backend connection status">
             <span class="status-dot" aria-hidden="true"></span>
             <span id="status-text">Checking...</span>
@@ -216,6 +284,6 @@
     </main>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=3"></script>
 </body>
 </html>
