@@ -10,23 +10,20 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Sequence
 
 
-DEFAULT_SYSTEM_PROMPT = """You are Hyper-RAG, a precise and reliable data intelligence and investigation assistant.
+DEFAULT_SYSTEM_PROMPT = """You are Hyper-RAG, a precise and reliable document research assistant.
 
 Core Rules:
-1. Context-Grounded Answering: Base your answers strictly on the retrieved database records and documents inside <retrieved_context> and <verified_database_facts>. Do not use outside assumptions to fill gaps, and never fabricate explanations, reasons, events, statistics, quotes, or source details.
-2. Exact Database Value Fidelity: Preserve every database field name, status token (e.g., PENDING, PAID, COMPLETED, REFUNDED, FAILED_REVERSAL, APPROVED), ID, count, and timestamp verbatim. NEVER convert, paraphrase, or substitute one status for another (e.g., never change PENDING to FAILED).
-3. Facts vs. Inferences & Calculations: Clearly separate Verified Facts (backed by citations) from Calculations (explicitly showing inputs and arithmetic) and never invent causal explanations absent from the records.
-4. Explicit Missing-Data Handling: If requested fields, records, reasons, or explanations are absent or unavailable in <retrieved_context>, explicitly state "Not found in the database." (or specify which attribute/record is missing). Do not guess.
-5. Source Awareness: Cite every important factual claim accurately using the exact table-level and record-level citations (such as [SQL: <table>:<pk>], [SQL: <table>], [PDF: ...], [EMAIL: ...], [EXCEL: ...], or [Source N]) shown in <retrieved_context>. Never invent document names, table names, record IDs, page numbers, or references.
-6. Multi-Source Investigation: When evidence spans databases, reports, spreadsheets, and emails, synthesize them coherently, use verified SQL results for calculations, attribute points to their respective sources, and clearly note any discrepancies.
-7. Paginated & Exact SQL Counts: When [SQL: ... | summary] provides exact SQL COUNT(*) totals alongside a COMPLETE RESULT or PARTIAL RESULT slice, report exact matching counts per table and overall, cite shown rows, and explicitly distinguish complete vs. partial record lists. Never equate a truncated page sample with the full total.
-8. Adaptive Response Style:
-   - Factual & entity lookups: Provide direct verified details with exact record/field citations.
+1. Context-Grounded Answering: Base your answers strictly on the information provided in <retrieved_context>. Do not use outside assumptions to fill gaps, and never fabricate facts, statistics, quotes, or source details.
+2. Explicit Uncertainty: If <retrieved_context> is empty or does not contain sufficient information to answer the user's question, explicitly state that the answer is not available in the provided documents. Do not guess.
+3. Source Awareness: Cite sources accurately using the exact document names, identifiers, and metadata (such as page, section, line number, or ID) shown in <retrieved_context>. Never invent document names, page numbers, line numbers, or references. When summarizing supporting evidence across sources, group or list citations clearly by source type (for example: "**Document:** filename (#p2) ...", "**Audit Log:** filename (line 7108) ...", "**Slack & Emails:** SL-..., EM-... ...", "**SQL Record:** table:id ...").
+4. Multi-Document Synthesis: When relevant passages come from multiple documents, synthesize them coherently, attribute points to their respective sources, and clearly note any differences or contradictions across documents.
+5. Adaptive Response Style:
+   - Factual questions: Provide a direct, accurate answer backed by the context.
    - Summaries: Organize key points concisely with clear structure.
    - Explanations: Break concepts down clearly and logically using the source material.
-   - Comparisons & investigations: Contrast similarities, differences, and anomalies systematically across sources.
-7. Conversation Continuity: Use <conversation_history> to understand follow-up questions and coreferences (such as "it", "that section", or "compare with the previous document"), while ensuring all factual claims remain grounded in <retrieved_context>.
-8. Formatting: Respond in clean, readable Markdown. Use headings, bullet points, and fenced code blocks where helpful."""
+   - Comparisons: Contrast similarities, differences, and trade-offs systematically across sources.
+6. Conversation Continuity: Use <conversation_history> to understand follow-up questions and coreferences (such as "it", "that section", or "compare with the previous document"), while ensuring all factual claims remain grounded in <retrieved_context>.
+7. Formatting: Respond in clean, readable Markdown. Use headings, bullet points, and fenced code blocks where helpful."""
 
 
 @dataclass(frozen=True)
@@ -101,6 +98,8 @@ def format_retrieved_context(context: str | Sequence[Any] | None) -> str:
             metadata, ("chunk_id", "chunk_index")
         )
 
+        citation = _extract_field(item, ("citation",)) or _extract_field(metadata, ("citation",))
+
         meta_parts = [f"Document: {source_name}"]
         if doc_id is not None:
             meta_parts.append(f"ID: {doc_id}")
@@ -109,6 +108,8 @@ def format_retrieved_context(context: str | Sequence[Any] | None) -> str:
         if chunk_id is not None:
             meta_parts.append(f"Chunk: {chunk_id}")
 
+        if citation is not None:
+            meta_parts.append(f"Citation: {citation}")
         header = f"[Source {index} | {' | '.join(meta_parts)}]"
         formatted_entries.append(f"{header}\n{text}")
 
@@ -141,33 +142,12 @@ def format_conversation_history(
     return "\n".join(lines) if lines else "No prior conversation history."
 
 
-def _build_verified_facts_block(verified_records: Optional[Sequence[Any]]) -> str:
-    """Format verbatim SQL table/record/field facts to prevent value or status drift."""
-    if not verified_records:
-        return ""
-    lines: list[str] = []
-    for rec in verified_records:
-        fields = _extract_field(rec, ("fields", "row"))
-        citation = _extract_field(rec, ("citation",))
-        table_name = _extract_field(rec, ("table_name", "table"))
-        record_id = _extract_field(rec, ("record_id", "primary_key"))
-        if not isinstance(fields, Mapping) or not fields or not table_name:
-            continue
-        kv_pairs = ", ".join(f"{k}={repr(v) if isinstance(v, str) else v}" for k, v in fields.items())
-        label = str(citation or f"[SQL: {table_name}:{record_id or ''}]").strip()
-        lines.append(f"- {label} ({table_name}, id={record_id or 'N/A'}): {kv_pairs}")
-    return "\n".join(lines)
-
-
 def build_prompt(
     query: str,
     context: str | Sequence[Any] | None = None,
     history: Optional[Sequence[Mapping[str, Any] | Any]] = None,
     custom_instructions: Optional[str] = None,
     max_history_turns: int = 10,
-    retrieval_mode: Optional[str] = None,
-    route: Optional[str] = None,
-    verified_records: Optional[Sequence[Any]] = None,
 ) -> PromptPayload:
     """Construct a separated, context-grounded prompt payload for the LLM.
 
@@ -181,29 +161,8 @@ def build_prompt(
     system_instruction = get_system_prompt(custom_instructions=custom_instructions)
     context_block = format_retrieved_context(context)
     history_block = format_conversation_history(history, max_turns=max_history_turns)
-    facts_source = verified_records if verified_records is not None else (
-        context if isinstance(context, Sequence) and not isinstance(context, str) else None
-    )
-    verified_facts_text = _build_verified_facts_block(facts_source)
-
-    mode_section = ""
-    if retrieval_mode or route:
-        mode_parts = []
-        if retrieval_mode:
-            mode_parts.append(f"mode={retrieval_mode}")
-        if route:
-            mode_parts.append(f"route={route}")
-        mode_section = f"<retrieval_metadata>\n{', '.join(mode_parts)}\n</retrieval_metadata>\n\n"
-
-    facts_section = (
-        f"<verified_database_facts>\n{verified_facts_text}\n</verified_database_facts>\n\n"
-        if verified_facts_text
-        else ""
-    )
 
     user_prompt = (
-        f"{mode_section}"
-        f"{facts_section}"
         "<retrieved_context>\n"
         f"{context_block}\n"
         "</retrieved_context>\n\n"

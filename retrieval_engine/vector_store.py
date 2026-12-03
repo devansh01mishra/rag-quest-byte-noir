@@ -8,7 +8,7 @@ import os
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable
 
 
 @dataclass(frozen=True)
@@ -53,8 +53,7 @@ class VectorRecord:
         )
 
 
-def cosine_similarity(left: Sequence[float], right: Sequence[float]) -> float:
-    """Compute cosine similarity between two equal-length dense vectors."""
+def _cosine_similarity(left: list[float], right: list[float]) -> float:
     if len(left) != len(right) or not left:
         return 0.0
     numerator = sum(a * b for a, b in zip(left, right))
@@ -63,9 +62,6 @@ def cosine_similarity(left: Sequence[float], right: Sequence[float]) -> float:
     if not left_norm or not right_norm:
         return 0.0
     return numerator / (left_norm * right_norm)
-
-
-_cosine_similarity = cosine_similarity
 
 
 class LocalVectorStore:

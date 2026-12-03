@@ -15,13 +15,10 @@ from generation.llm import GeminiLLMClient
 
 
 @pytest.fixture(autouse=True)
-def _isolate_backend_env(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    """Isolate unit tests from live MongoDB Atlas (.env) and local .rag/index.json."""
+def _isolate_mongo_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prevent unit tests from connecting to a live MongoDB Atlas cluster in .env."""
     for var in ("MONGODB_URI", "MONGO_DB_URL", "MONGO_URI", "MONGODB_URL"):
-        monkeypatch.setenv(var, "")
-    monkeypatch.setenv("RAG_INDEX_PATH", str(tmp_path / "test_index.json"))
-    monkeypatch.setenv("RAG_SQLITE_DIR", str(tmp_path / "test_databases"))
-    monkeypatch.setenv("RAG_SQLITE_PATH", "")
+        monkeypatch.delenv(var, raising=False)
 
 
 def _make_mock_llm_client(
@@ -253,6 +250,7 @@ def test_upload_rejects_unsupported_extension_from_member1(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _install_fake_member_modules(monkeypatch)
+    sys.modules["document_processing.upload"].SUPPORTED_EXTENSIONS.append(".db")
     llm, _ = _make_mock_llm_client(monkeypatch)
     app = create_app(llm_client=llm)
     client = TestClient(app)
@@ -282,6 +280,7 @@ def test_validation_and_error_responses_do_not_leak_secrets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _install_fake_member_modules(monkeypatch)
+    sys.modules["document_processing.upload"].SUPPORTED_EXTENSIONS.append(".db")
     secret_key = "SUPER_SECRET_GEMINI_KEY_VALUE"
     monkeypatch.setenv("GEMINI_API_KEY", secret_key)
 
@@ -358,6 +357,7 @@ class _FakeMongoCollection:
 
 def test_mongodb_atlas_persistence_workflow(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_fake_member_modules(monkeypatch)
+    sys.modules["document_processing.upload"].SUPPORTED_EXTENSIONS.append(".db")
     llm, _ = _make_mock_llm_client(monkeypatch, answer_text="Persisted in Atlas.")
     fake_db = {
         "conversations": _FakeMongoCollection(),
@@ -410,3 +410,70 @@ def test_mongodb_uri_failure_falls_back_safely(monkeypatch: pytest.MonkeyPatch) 
     assert res.status_code == 200
     assert res.json()["modules"]["database"] == "mongodb_unavailable"
     assert "secretpass" not in res.text
+
+
+def test_upload_and_chat_survive_runtime_mongodb_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sqlite3
+    import tempfile
+    from pathlib import Path
+    from pymongo.errors import ConnectionFailure
+
+    class _FlakyMongoCollection:
+        def create_index(self, *_args, **_kwargs) -> None:
+            raise ConnectionFailure("transient timeout")
+
+        def find(self, *_args, **_kwargs):
+            raise ConnectionFailure("transient timeout")
+
+        def find_one(self, *_args, **_kwargs):
+            raise ConnectionFailure("transient timeout")
+
+        def replace_one(self, *_args, **_kwargs):
+            raise ConnectionFailure("transient timeout")
+
+        def delete_one(self, *_args, **_kwargs):
+            raise ConnectionFailure("transient timeout")
+
+        def delete_many(self, *_args, **_kwargs):
+            raise ConnectionFailure("transient timeout")
+
+    _install_fake_member_modules(monkeypatch)
+    sys.modules["document_processing.upload"].SUPPORTED_EXTENSIONS.append(".db")
+    llm, _ = _make_mock_llm_client(monkeypatch, answer_text="Fallback succeeded.")
+    flaky_db = {
+        "conversations": _FlakyMongoCollection(),
+        "documents": _FlakyMongoCollection(),
+    }
+    app = create_app(llm_client=llm, mongo_database=flaky_db)
+    client = TestClient(app)
+
+    # Create a real temporary SQLite .db file and upload it via /api/upload
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "sample.db"
+        conn = sqlite3.connect(db_path)
+        conn.execute("CREATE TABLE items (id TEXT PRIMARY KEY, name TEXT)")
+        conn.execute("INSERT INTO items VALUES ('IT-1', 'Test item')")
+        conn.commit()
+        conn.close()
+        db_bytes = db_path.read_bytes()
+
+    upload_res = client.post(
+        "/api/upload",
+        files=[("files", ("sample.db", io.BytesIO(db_bytes), "application/octet-stream"))],
+    )
+    assert upload_res.status_code == 200
+    assert upload_res.json()["documents"][0]["name"] == "sample.db"
+
+    docs_res = client.get("/api/documents")
+    assert docs_res.status_code == 200
+    assert docs_res.json()["total"] == 1
+
+    chat_res = client.post("/api/chat", json={"message": "What is in sample.db?"})
+    assert chat_res.status_code == 200
+    assert chat_res.json()["answer"] == "Fallback succeeded."
+
+    hist_res = client.get("/api/history")
+    assert hist_res.status_code == 200
+    assert hist_res.json()["total"] == 1
